@@ -1,8 +1,8 @@
-# Samen: boxed browsers for AI agents
+# Samen: browser cans for AI agents
 
-![Samen grid view with live box thumbnails](docs/screenshot.png)
+![Samen grid view with live can thumbnails](docs/screenshot.png)
 
-Samen gives AI agents isolated, very fast browser "boxes". Each box is a real Chrome instance controlled through Samen's own Chrome DevTools Protocol client, exposed to agents over MCP. A desktop app shows every running box live, so you can watch what an agent is doing, take over a box, or read its action log. Credentials live in an encrypted vault that agents can use but never read.
+Samen gives AI agents isolated, very fast browser "cans". Each can is a real Chrome instance controlled through Samen's own Chrome DevTools Protocol client, exposed to agents over MCP. A desktop app shows every running can live, so you can watch what an agent is doing, take over a can, or read its action log. Credentials live in an encrypted vault that agents can use but never read.
 
 ## Why it is fast
 
@@ -15,7 +15,7 @@ Measured on Windows 11 with headless Chrome (numbers from the project's own benc
 | Operation | Time |
 |---|---|
 | Chrome launch | ~0.48 s |
-| Box create (launch + attach) | ~0.45 s |
+| Can create (launch + attach) | ~0.45 s |
 | Navigate (local fixture) | 31–113 ms |
 | Snapshot | 2–12 ms |
 | Click | ~70 ms |
@@ -39,13 +39,13 @@ Measured on Windows 11 with headless Chrome (numbers from the project's own benc
                         └───┬──────────────┬────────────────┘
                             │ pipe (CDP)   │ pipe (CDP)
                             ▼              ▼
-                       Chrome box     Chrome box   ...
+                       Chrome can     Chrome can   ...
 ```
 
 Packages:
 
 - `packages/cdp` (`@samen/cdp`): zero-dependency CDP client and Chrome launcher.
-- `packages/core` (`@samen/core`): boxes, actions, vault, profiles, screencast, daemon, `ensureDaemon()`, `DaemonClient`.
+- `packages/core` (`@samen/core`): cans (the `Box` class in code), actions, vault, profiles, screencast, daemon, `ensureDaemon()`, `DaemonClient`.
 - `packages/mcp` (`@samen/mcp`): stdio MCP server, a thin client of the daemon.
 - `apps/desktop` (`@samen/desktop`): Electron UI, a client of the daemon.
 
@@ -66,7 +66,7 @@ Replace `<path>` with the absolute path to this repository. The MCP server start
 
 ## Tools
 
-The MCP server exposes box lifecycle, navigation, snapshots, clicks, typing, key presses, scrolling, screenshots, evaluation, tabs and credential login. The full list, arguments and result format are in [docs/MCP.md](docs/MCP.md).
+The MCP server exposes can lifecycle, navigation, snapshots, clicks, typing, key presses, scrolling, screenshots, evaluation, tabs and credential login. The full list, arguments and result format are in [docs/MCP.md](docs/MCP.md).
 
 ## Credentials
 
@@ -77,7 +77,7 @@ The MCP server exposes box lifecycle, navigation, snapshots, clicks, typing, key
 
 ## Browser profiles
 
-Off by default. Turn on "Save browser profiles" in settings (or `persistProfiles`) to keep cookies and logins between sessions. A saved profile is per name and can be used by one open box at a time. Without it, every box uses a temporary profile that is deleted when the box closes.
+Off by default. Turn on "Save browser profiles" in settings (or `persistProfiles`) to keep cookies and logins between sessions. A saved profile is per name and can be used by one open can at a time. Without it, every can uses a temporary profile that is deleted when the can closes.
 
 ## Data directory
 
@@ -100,7 +100,7 @@ Off by default. Turn on "Save browser profiles" in settings (or `persistProfiles
 - The daemon listens on `127.0.0.1` only.
 - Every HTTP and WebSocket request needs a bearer token (32 random bytes, stored in `daemon.json` with owner-only permissions). The desktop renderer never sees it.
 - Requests with a foreign `Origin` or a `Host` other than `127.0.0.1` or `localhost` are rejected.
-- Boxes are isolated Chrome processes with temporary profiles unless you opt in to saved profiles.
+- Cans are isolated Chrome processes with temporary profiles unless you opt in to saved profiles.
 
 ## Development and testing
 

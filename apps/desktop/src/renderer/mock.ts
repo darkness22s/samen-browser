@@ -333,7 +333,7 @@ export function createMockApi(): SamenApi {
     emitBox('box:updated', b);
     const ms = 220 + rand(900);
     await sleep(ms);
-    if (boxes.get(b.id) !== b) return { ok: false, error: 'Box closed during action' };
+    if (boxes.get(b.id) !== b) return { ok: false, error: 'Can closed during action' };
 
     let ok = true;
     let error: string | undefined;
@@ -446,13 +446,13 @@ export function createMockApi(): SamenApi {
     async createBox(o) {
       const open = [...boxes.values()].filter(b => b.status !== 'closed').length;
       if (open >= settings.maxBoxes) {
-        throw new Error(`Box limit reached (${settings.maxBoxes}). Raise it in Settings.`);
+        throw new Error(`Can limit reached (${settings.maxBoxes}). Raise it in Settings.`);
       }
       const id = newId('b-');
       const persistent = !!o.profile && settings.persistProfiles;
       const b: MockBox = {
         id,
-        name: o.name?.trim() || `box-${id.slice(2, 6)}`,
+        name: o.name?.trim() || `can-${id.slice(2, 6)}`,
         profile: o.profile ?? null,
         persistent,
         status: 'starting',
@@ -488,7 +488,7 @@ export function createMockApi(): SamenApi {
 
     async action(id, action, args) {
       const b = boxes.get(id);
-      if (!b) return { ok: false, error: `No box with id ${id}` };
+      if (!b) return { ok: false, error: `No can with id ${id}` };
       return run(b, action, args ?? {});
     },
 
@@ -547,7 +547,7 @@ export function createMockApi(): SamenApi {
 
     async deleteProfile(name) {
       if ([...boxes.values()].some(b => b.persistent && b.profile === name)) {
-        throw new Error('This profile is in use by an open box.');
+        throw new Error('This profile is in use by an open can.');
       }
       const i = profileStore.findIndex(p => p.name === name);
       if (i >= 0) profileStore.splice(i, 1);

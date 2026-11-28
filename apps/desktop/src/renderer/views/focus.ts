@@ -63,7 +63,7 @@ export class FocusView {
       h('button', {
         type: 'button',
         class: 'icon-btn',
-        'aria-label': 'Back to all boxes',
+        'aria-label': 'Back to all cans',
         title: 'Back (Esc)',
         onclick: () => this.handlers.back(),
       }, icon('back')),
@@ -73,8 +73,8 @@ export class FocusView {
       h('button', {
         type: 'button',
         class: 'icon-btn',
-        'aria-label': 'Close box',
-        title: 'Close box',
+        'aria-label': 'Close can',
+        title: 'Close can',
         onclick: () => {
           if (this.boxId) this.handlers.close(this.boxId);
         },
@@ -165,7 +165,7 @@ export class FocusView {
   }
 
   private paint(b: Box): void {
-    const label = b.name || b.title || 'Untitled box';
+    const label = b.name || b.title || 'Untitled can';
     this.status.dataset.status = b.status;
     this.name.textContent = label;
     this.name.title = label;

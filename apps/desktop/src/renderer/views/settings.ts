@@ -35,20 +35,43 @@ interface CredForm {
 
 const HOST_RE = /^(?=.{1,253}$)([a-z0-9-]+\.)+[a-z]{2,}$/;
 
-function switchRow(title: string, desc: string, checked: boolean, onToggle: () => void): HTMLElement {
-  return h('button', {
+/**
+ * A switch that changes in place, so its knob slides instead of the row being rebuilt.
+ * It flips at once (the click feels instant), saves, and flips back only if the save fails.
+ */
+function switchRow(
+  title: string,
+  desc: { on: string; off: string },
+  checked: boolean,
+  save: (next: boolean) => Promise<boolean>,
+): HTMLElement {
+  const sub = h('span', { class: 'row-sub' }, checked ? desc.on : desc.off);
+  const set = (on: boolean) => {
+    row.setAttribute('aria-checked', on ? 'true' : 'false');
+    sub.textContent = on ? desc.on : desc.off;
+  };
+  const row: HTMLButtonElement = h('button', {
     type: 'button',
     role: 'switch',
     class: 'switch-row',
     'aria-checked': checked ? 'true' : 'false',
-    onclick: onToggle,
+    onclick: async () => {
+      if (row.dataset.saving) return;
+      const next = row.getAttribute('aria-checked') !== 'true';
+      set(next);
+      row.dataset.saving = '1';
+      const ok = await save(next);
+      delete row.dataset.saving;
+      if (!ok) set(!next);
+    },
   },
     h('span', { class: 'switch-text' },
       h('span', { class: 'row-title' }, title),
-      h('span', { class: 'row-sub' }, desc),
+      sub,
     ),
     h('span', { class: 'track', 'aria-hidden': 'true' }, h('span', { class: 'knob' })),
   );
+  return row;
 }
 
 function field(opts: {
@@ -383,11 +406,12 @@ export class SettingsSheet {
       ),
     );
     const toggle = switchRow('Save browser profiles',
-      s.persistProfiles
-        ? 'On. Named profiles keep their data on disk.'
-        : 'Off. Every box starts clean and its data is deleted when it closes.',
+      {
+        on: 'On. Named profiles keep their data on disk.',
+        off: 'Off. Every can starts clean and its data is deleted when it closes.',
+      },
       s.persistProfiles,
-      () => void this.setSetting({ persistProfiles: !s.persistProfiles }));
+      next => this.setSetting({ persistProfiles: next }));
 
     const parts: Node[] = [head, toggle];
 
@@ -420,7 +444,7 @@ export class SettingsSheet {
           type: 'button',
           class: 'icon-btn',
           'aria-label': `Delete profile ${p.name}`,
-          title: p.inUse ? 'Close the box using this profile first' : 'Delete profile',
+          title: p.inUse ? 'Close the can using this profile first' : 'Delete profile',
           disabled: p.inUse,
           onclick: () => { this.pendingProfile = p.name; this.renderProfiles(); },
         }, icon('trash')),
@@ -445,8 +469,8 @@ export class SettingsSheet {
   private renderGeneral(): void {
     const s = this.settings!;
     const d = this.daemon();
-    const maxInput = field({ id: 'gen-max', label: 'Max boxes', type: 'number', value: String(s.maxBoxes),
-      hint: 'Boxes open at once. Past this, new boxes are refused.' });
+    const maxInput = field({ id: 'gen-max', label: 'Max cans', type: 'number', value: String(s.maxBoxes),
+      hint: 'Cans open at once. Past this, new cans are refused.' });
     maxInput.input.min = '1';
     maxInput.input.max = '64';
     maxInput.input.step = '1';
@@ -471,9 +495,9 @@ export class SettingsSheet {
       ),
       themeRow(),
       switchRow('Headless',
-        s.headless ? 'Boxes run without a visible window.' : 'Boxes open in a visible window.',
+        { on: 'Cans run without a visible window.', off: 'Cans open in a visible window.' },
         s.headless,
-        () => void this.setSetting({ headless: !s.headless })),
+        next => this.setSetting({ headless: next })),
       maxInput.wrap,
       h('p', { class: d.connected ? 'status-line is-on' : 'status-line' }, d.connected
         ? `Daemon running on port ${d.port ?? '?'}.`
@@ -486,14 +510,15 @@ export class SettingsSheet {
     );
   }
 
-  private async setSetting(p: Partial<Settings>): Promise<void> {
+  /** Saves one change. Controls already show it, so nothing is rebuilt (a rebuild would cut their animation). */
+  private async setSetting(p: Partial<Settings>): Promise<boolean> {
     try {
       this.settings = await this.api.updateSettings(p);
       this.onChange();
-      this.renderProfiles();
-      this.renderGeneral();
+      return true;
     } catch (err) {
       this.generalBox.prepend(h('p', { class: 'field-error', role: 'alert' }, errorText(err)));
+      return false;
     }
   }
 }

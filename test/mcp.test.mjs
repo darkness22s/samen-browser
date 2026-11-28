@@ -22,9 +22,9 @@ const PASSWORD = 'fixture-pass-123';
 const USERNAME = 'test-user@example.test';
 
 const EXPECTED_TOOLS = [
-  'box_create',
-  'box_list',
-  'box_close',
+  'can_create',
+  'can_list',
+  'can_close',
   'navigate',
   'snapshot',
   'click',
@@ -124,13 +124,13 @@ test('server lists every expected tool', { timeout: 30_000 }, async () => {
   }
 });
 
-test('box_create, navigate, snapshot ref, click, screenshot', { timeout: 120_000 }, async () => {
-  const created = await callOk('box_create', { name: 'mcp-test' });
+test('can_create, navigate, snapshot ref, click, screenshot', { timeout: 120_000 }, async () => {
+  const created = await callOk('can_create', { name: 'mcp-test' });
   const info = JSON.parse(textOf(created));
   assert.match(info.id, /^b-/);
   boxId = info.id;
 
-  const nav = await callOk('navigate', { box_id: boxId, url: `${base}/form.html` });
+  const nav = await callOk('navigate', { can_id: boxId, url: `${base}/form.html` });
   const navText = textOf(nav);
   assert.match(navText, /^ok navigate \d+(\.\d+)?ms/);
   assert.match(navText, /\[1\]/);
@@ -138,16 +138,16 @@ test('box_create, navigate, snapshot ref, click, screenshot', { timeout: 120_000
 
   const goMatch = navText.match(/\[(\d+)\] button "Go"/);
   assert.ok(goMatch, `no Go button in snapshot:\n${navText}`);
-  const clicked = await callOk('click', { box_id: boxId, ref: Number(goMatch[1]) });
+  const clicked = await callOk('click', { can_id: boxId, ref: Number(goMatch[1]) });
   assert.match(textOf(clicked), /^ok click/);
 
   const evaluated = await callOk('evaluate', {
-    box_id: boxId,
+    can_id: boxId,
     expression: "document.getElementById('out').textContent",
   });
   assert.match(textOf(evaluated), /"clicked"/);
 
-  const shot = await callOk('screenshot', { box_id: boxId, quality: 60 });
+  const shot = await callOk('screenshot', { can_id: boxId, quality: 60 });
   const image = shot.content.find((c) => c.type === 'image');
   assert.ok(image, 'screenshot returns an image content item');
   assert.equal(image.mimeType, 'image/jpeg');
@@ -155,7 +155,7 @@ test('box_create, navigate, snapshot ref, click, screenshot', { timeout: 120_000
 });
 
 test('errors come back as isError results, not protocol errors', { timeout: 30_000 }, async () => {
-  const r = await call('snapshot', { box_id: 'b-nope' });
+  const r = await call('snapshot', { can_id: 'b-nope' });
   assert.equal(r.isError, true);
   assert.match(textOf(r), /^error: /);
 });
@@ -169,8 +169,8 @@ test('login uses a stored credential without revealing the password', { timeout:
     password: PASSWORD,
   });
 
-  await callOk('navigate', { box_id: boxId, url: `${base}/login.html`, snapshot: false });
-  const r = await callOk('login', { box_id: boxId });
+  await callOk('navigate', { can_id: boxId, url: `${base}/login.html`, snapshot: false });
+  const r = await callOk('login', { can_id: boxId });
   const text = textOf(r);
   assert.match(text, /Welcome/);
   assert.equal(text.includes(PASSWORD), false, 'login output must not contain the password');
@@ -188,11 +188,11 @@ test('credentials_list is redacted', { timeout: 30_000 }, async () => {
   assert.equal(entry.password, undefined);
 });
 
-test('box_list and box_close', { timeout: 60_000 }, async () => {
-  const listed = JSON.parse(textOf(await callOk('box_list')));
+test('can_list and can_close', { timeout: 60_000 }, async () => {
+  const listed = JSON.parse(textOf(await callOk('can_list')));
   assert.ok(listed.some((b) => b.id === boxId));
-  await callOk('box_close', { box_id: boxId });
-  const after = JSON.parse(textOf(await callOk('box_list')));
+  await callOk('can_close', { can_id: boxId });
+  const after = JSON.parse(textOf(await callOk('can_list')));
   assert.equal(
     after.some((b) => b.id === boxId),
     false,

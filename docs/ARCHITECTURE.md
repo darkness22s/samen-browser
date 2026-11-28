@@ -1,6 +1,8 @@
-# Samen — boxed browsers for AI agents
+# Samen — browser cans for AI agents
 
-Agents get isolated, very fast browser "boxes", controlled through **our own Chrome DevTools Protocol (CDP) client — NO Playwright, NO Puppeteer, no browser-automation libraries**. Exposed over MCP. A desktop app shows all running boxes live.
+> **Naming:** the product calls each isolated browser a **can** (MCP tools `can_create`, `can_list`, `can_close`, argument `can_id`, ids like `c-7k2m`). The code still calls it a **box** (`Box`, `BoxManager`, the `/boxes` routes, `box:*` events); this document describes the code, so it says box.
+
+Agents get isolated, very fast browser "cans", controlled through **our own Chrome DevTools Protocol (CDP) client — NO Playwright, NO Puppeteer, no browser-automation libraries**. Exposed over MCP. A desktop app shows all running boxes live.
 
 ## Packages
 

@@ -58,7 +58,7 @@ async function boot(): Promise<void> {
     const busy = [...boxes.values()].filter(b => b.status === 'busy').length;
     countEl.hidden = n === 0;
     newBtn.hidden = n === 0; // the empty state carries its own button: one per screen
-    countEl.replaceChildren(h('b', null, String(n)), n === 1 ? ' box' : ' boxes', busy ? ` · ${busy} working` : '');
+    countEl.replaceChildren(h('b', null, String(n)), n === 1 ? ' can' : ' cans', busy ? ` · ${busy} working` : '');
     if (route !== null) {
       const b = boxes.get(route);
       if (!b) {
@@ -99,7 +99,7 @@ async function boot(): Promise<void> {
       boxes.set(b.id, b);
       schedule();
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Could not create a box.');
+      notify(err instanceof Error ? err.message : 'Could not open a can.');
     }
   }
 
@@ -107,7 +107,7 @@ async function boot(): Promise<void> {
     try {
       await api.closeBox(id);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Could not close the box.');
+      notify(err instanceof Error ? err.message : 'Could not close the can.');
     }
   }
 
@@ -160,7 +160,7 @@ async function boot(): Promise<void> {
   try {
     for (const b of await api.listBoxes()) boxes.set(b.id, b);
   } catch (err) {
-    if (!mock && daemon.connected) notify(err instanceof Error ? err.message : 'Could not load boxes.');
+    if (!mock && daemon.connected) notify(err instanceof Error ? err.message : 'Could not load cans.');
   }
   try {
     daemon = await api.daemonInfo();

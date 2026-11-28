@@ -711,8 +711,10 @@ html[data-theme="light"] .scrim { background: rgb(24 25 27 / .22); }
   height: 22px;
   border-radius: var(--r-sm);
   background: color-mix(in oklab, var(--ink) 14%, transparent);
-  transition: background-color var(--dur) var(--ease);
+  transition: background-color 240ms var(--ease), box-shadow 240ms var(--ease);
 }
+.switch-row:hover .track { box-shadow: 0 0 0 1px var(--line-strong) inset; }
+/* The knob slides with a little overshoot, and stretches while held, like a real toggle. */
 .knob {
   position: absolute;
   top: 3px;
@@ -721,10 +723,12 @@ html[data-theme="light"] .scrim { background: rgb(24 25 27 / .22); }
   height: 16px;
   border-radius: 3px;
   background: var(--ink);
-  transition: transform 220ms var(--ease), background-color var(--dur) var(--ease);
+  transition: left 300ms cubic-bezier(.34, 1.4, .5, 1), width 160ms var(--ease), background-color 240ms var(--ease);
 }
+.switch-row:active .knob { width: 20px; }
 .switch-row[aria-checked="true"] .track { background: var(--accent); }
-.switch-row[aria-checked="true"] .knob { transform: translateX(16px); background: var(--accent-ink); }
+.switch-row[aria-checked="true"] .knob { left: calc(100% - 19px); background: var(--accent-ink); }
+.switch-row[aria-checked="true"]:active .knob { left: calc(100% - 23px); }
 html[data-theme="light"] .switch-row[aria-checked="true"] .knob { background: #fff; }
 
 .theme-row { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); }

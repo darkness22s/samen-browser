@@ -883,7 +883,7 @@ export class Box extends EventEmitter {
 
   /** Dispatch by action name, time it, log it, and append a snapshot when args.snapshot === true. */
   async run(name: string, args: Record<string, any> = {}): Promise<any> {
-    if (this.#closed) throw new Error(`Box is closed (${this.#closeReason ?? 'unknown reason'})`);
+    if (this.#closed) throw new Error(`Can is closed (${this.#closeReason ?? 'unknown reason'})`);
     const a = args ?? {};
     this.#setStatus('busy');
     const t0 = performance.now();

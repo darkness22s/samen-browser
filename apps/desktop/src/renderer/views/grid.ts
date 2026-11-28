@@ -47,11 +47,11 @@ export class GridView {
 
   constructor(private readonly handlers: GridHandlers) {
     this.grid = h('div', { class: 'grid' });
-    this.emptyTitle = h('h2', { class: 'empty-title' }, 'No boxes running');
+    this.emptyTitle = h('h2', { class: 'empty-title' }, 'No cans running');
     this.emptySub = h('p', { class: 'empty-sub' });
     this.setEmptySub(false);
     const openBtn = h('button', { type: 'button', class: 'btn btn--primary', onclick: () => this.handlers.create() },
-      h('span', null, 'Open a box'));
+      h('span', null, 'Open a can'));
     openBtn.insertAdjacentHTML('beforeend', ARROW);
     this.emptyBtn = openBtn;
     // Six ghost frames where boxes will stand, under the words.
@@ -82,7 +82,7 @@ export class GridView {
   setOffline(offline: boolean): void {
     if (this.offline === offline) return;
     this.offline = offline;
-    this.emptyTitle.textContent = offline ? 'The daemon is not running' : 'No boxes running';
+    this.emptyTitle.textContent = offline ? 'The daemon is not running' : 'No cans running';
     this.setEmptySub(offline);
     this.emptyBtn.hidden = offline;
   }
@@ -92,7 +92,7 @@ export class GridView {
       this.emptySub.replaceChildren('Samen reconnects on its own once the daemon is back.');
       return;
     }
-    this.emptySub.replaceChildren('An agent opens one with ', h('code', null, 'box_create'), '. You can open one here too.');
+    this.emptySub.replaceChildren('Agents open cans over MCP. You can open one here too.');
   }
 
   update(boxes: Box[]): void {
@@ -157,8 +157,8 @@ export class GridView {
     const close = h('button', {
       type: 'button',
       class: 'card-close',
-      'aria-label': 'Close box',
-      title: 'Close box',
+      'aria-label': 'Close can',
+      title: 'Close can',
       onclick: (e: Event) => {
         e.stopPropagation();
         this.handlers.close(id);
@@ -185,7 +185,7 @@ export class GridView {
 
   private paint(card: Card, b: Box): void {
     const blank = !b.url || b.url === BLANK;
-    const label = b.name || b.title || 'Untitled box';
+    const label = b.name || b.title || 'Untitled can';
     card.root.dataset.status = b.status;
     card.root.classList.toggle('is-blank', blank);
     card.open.setAttribute('aria-label', `Open ${label}`);

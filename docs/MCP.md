@@ -36,30 +36,30 @@ On macOS or Linux, use a path such as `/home/you/Samen/packages/mcp/dist/index.j
 
 ## Tools
 
-Every box action takes `box_id` (returned by `box_create`). Arguments marked optional may be omitted. Where a tool takes `ref` or `selector`, prefer `ref` (the `[N]` number from the latest snapshot).
+Every can action takes `can_id` (returned by `can_create`). Arguments marked optional may be omitted. Where a tool takes `ref` or `selector`, prefer `ref` (the `[N]` number from the latest snapshot).
 
 Action results are text: the first line is `ok <action> <ms>ms` or `error: <message>`, then compact JSON of the result, then the page snapshot when one is returned. Failed actions set `isError`.
 
 | Tool | Arguments | Notes |
 |---|---|---|
-| `box_create` | `name?`, `profile?` | Opens an isolated box. `profile` reuses saved state only if profile saving is enabled in Samen settings. Returns box info JSON. |
-| `box_list` | none | Lists open boxes. |
-| `box_close` | `box_id` | Closes a box. |
-| `navigate` | `box_id`, `url`, `wait_until?` (`load`, `domcontentloaded`, `none`), `snapshot?` (default true) | Loads a URL. |
-| `snapshot` | `box_id`, `max_chars?` | Returns the page as text. Interactive elements appear as `[N] role "name" ...`. Plain text only. |
-| `click` | `box_id`, `ref?`, `selector?`, `snapshot?` (default true) | Clicks an element. |
-| `type` | `box_id`, `text`, `ref?`, `selector?`, `clear?` (default true), `submit?` (default false), `snapshot?` (default true) | Types into an input. |
-| `press` | `box_id`, `key`, `snapshot?` (default false) | Presses a key, e.g. `Enter`, `Tab`, `Escape`, `ArrowDown`. |
-| `scroll` | `box_id`, `direction?` (`up`, `down`, `left`, `right`), `amount?` (px), `ref?` | Scrolls the page or an element. |
-| `select_option` | `box_id`, `value`, `ref?`, `selector?` | Chooses a `<select>` option by value or label. |
-| `hover` | `box_id`, `ref?`, `selector?` | Hovers an element. |
-| `screenshot` | `box_id`, `full_page?` (default false), `quality?` (1-100) | Returns a JPEG as image content. |
-| `evaluate` | `box_id`, `expression` | Runs JavaScript and returns the JSON value. |
-| `back` | `box_id` | History back. |
-| `forward` | `box_id` | History forward. |
-| `reload` | `box_id` | Reloads the page. |
-| `wait_for` | `box_id`, `text?`, `selector?`, `timeout_ms?` (default 10000) | Waits for text or a selector. |
-| `tabs_list` | `box_id` | Lists tabs. |
-| `tab_switch` | `box_id`, `index` | Activates a tab. |
-| `login` | `box_id`, `credential_id?`, `snapshot?` (default true) | Signs in with a credential stored in Samen for the current site. The password is never returned. |
+| `can_create` | `name?`, `profile?` | Opens an isolated can. `profile` reuses saved state only if profile saving is enabled in Samen settings. Returns can info JSON. |
+| `can_list` | none | Lists open cans. |
+| `can_close` | `can_id` | Closes a can. |
+| `navigate` | `can_id`, `url`, `wait_until?` (`load`, `domcontentloaded`, `none`), `snapshot?` (default true) | Loads a URL. |
+| `snapshot` | `can_id`, `max_chars?` | Returns the page as text. Interactive elements appear as `[N] role "name" ...`. Plain text only. |
+| `click` | `can_id`, `ref?`, `selector?`, `snapshot?` (default true) | Clicks an element. |
+| `type` | `can_id`, `text`, `ref?`, `selector?`, `clear?` (default true), `submit?` (default false), `snapshot?` (default true) | Types into an input. |
+| `press` | `can_id`, `key`, `snapshot?` (default false) | Presses a key, e.g. `Enter`, `Tab`, `Escape`, `ArrowDown`. |
+| `scroll` | `can_id`, `direction?` (`up`, `down`, `left`, `right`), `amount?` (px), `ref?` | Scrolls the page or an element. |
+| `select_option` | `can_id`, `value`, `ref?`, `selector?` | Chooses a `<select>` option by value or label. |
+| `hover` | `can_id`, `ref?`, `selector?` | Hovers an element. |
+| `screenshot` | `can_id`, `full_page?` (default false), `quality?` (1-100) | Returns a JPEG as image content. |
+| `evaluate` | `can_id`, `expression` | Runs JavaScript and returns the JSON value. |
+| `back` | `can_id` | History back. |
+| `forward` | `can_id` | History forward. |
+| `reload` | `can_id` | Reloads the page. |
+| `wait_for` | `can_id`, `text?`, `selector?`, `timeout_ms?` (default 10000) | Waits for text or a selector. |
+| `tabs_list` | `can_id` | Lists tabs. |
+| `tab_switch` | `can_id`, `index` | Activates a tab. |
+| `login` | `can_id`, `credential_id?`, `snapshot?` (default true) | Signs in with a credential stored in Samen for the current site. The password is never returned. |
 | `credentials_list` | none | Lists stored credentials (id, site, label, username). Passwords are never returned. |

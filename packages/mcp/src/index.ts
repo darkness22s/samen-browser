@@ -68,7 +68,7 @@ function tool(fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
 }
 
 /**
- * Format a box action result:
+ * Format a can action result:
  *   ok <action> <ms>ms | error: <message>
  *   <compact JSON of the result, snapshot excluded>
  *   (blank line + raw snapshot, when present)
@@ -98,10 +98,10 @@ function formatAction(action: string, r: ActionResult): CallToolResult {
   return textResult(out, resultError !== undefined);
 }
 
-/** Run a box action through the daemon and format it. */
-function runAction(boxId: string, action: string, args: Record<string, unknown> = {}): Promise<CallToolResult> {
+/** Run a can action through the daemon and format it. */
+function runAction(canId: string, action: string, args: Record<string, unknown> = {}): Promise<CallToolResult> {
   return tool(async () => {
-    const r = await withDaemon((c) => c.action(boxId, action, stripUndefined(args)));
+    const r = await withDaemon((c) => c.action(canId, action, stripUndefined(args)));
     return formatAction(action, r);
   });
 }
@@ -119,7 +119,7 @@ function missingTarget(ref: number | undefined, selector: string | undefined): C
 
 // ------------------------------------------------------------------ schemas
 
-const boxId = z.string().min(1).describe('Box id from box_create, e.g. "b-7k2m".');
+const canId = z.string().min(1).describe('Can id from can_create, e.g. "c-7k2m".');
 const ref = z
   .number()
   .int()
@@ -135,13 +135,13 @@ const snapshotFlag = (def: boolean) =>
 const server = new McpServer({ name: 'samen', version: pkg.version });
 
 server.registerTool(
-  'box_create',
+  'can_create',
   {
     description:
-      'Open a new isolated browser box and return its info (including id). Use the id as box_id in all other tools. ' +
+      'Open a new isolated browser can and return its info (including id). Use the id as can_id in all other tools. ' +
       '`profile` reuses saved cookies and logins only if the user enabled profile saving in Samen settings.',
     inputSchema: {
-      name: z.string().optional().describe('Human-readable name for the box.'),
+      name: z.string().optional().describe('Human-readable name for the can.'),
       profile: z.string().optional().describe('Saved profile name to reuse (needs profile saving enabled).'),
     },
   },
@@ -153,25 +153,25 @@ server.registerTool(
 );
 
 server.registerTool(
-  'box_list',
-  { description: 'List all open boxes with their id, name, status, url and title.', inputSchema: {} },
+  'can_list',
+  { description: 'List all open cans with their id, name, status, url and title.', inputSchema: {} },
   () =>
     tool(async () => {
-      const boxes = await withDaemon((c) => c.listBoxes());
-      return textResult(JSON.stringify(boxes));
+      const cans = await withDaemon((c) => c.listBoxes());
+      return textResult(JSON.stringify(cans));
     }),
 );
 
 server.registerTool(
-  'box_close',
+  'can_close',
   {
-    description: 'Close a box and delete its temporary browser data. The box id stops working afterwards.',
-    inputSchema: { box_id: boxId },
+    description: 'Close a can and delete its temporary browser data. The can id stops working afterwards.',
+    inputSchema: { can_id: canId },
   },
-  ({ box_id }) =>
+  ({ can_id }) =>
     tool(async () => {
-      await withDaemon((c) => c.closeBox(box_id));
-      return textResult(`closed ${box_id}`);
+      await withDaemon((c) => c.closeBox(can_id));
+      return textResult(`closed ${can_id}`);
     }),
 );
 
@@ -179,9 +179,9 @@ server.registerTool(
   'navigate',
   {
     description:
-      'Load a URL in the box. Returns a snapshot of the new page by default, so you can act on refs directly.',
+      'Load a URL in the can. Returns a snapshot of the new page by default, so you can act on refs directly.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       url: z.string().min(1).describe('Absolute URL, e.g. "https://example.com/login".'),
       wait_until: z
         .enum(['load', 'domcontentloaded', 'none'])
@@ -190,8 +190,8 @@ server.registerTool(
       snapshot: snapshotFlag(true),
     },
   },
-  ({ box_id, url, wait_until, snapshot }) =>
-    runAction(box_id, 'navigate', { url, waitUntil: wait_until, snapshot }),
+  ({ can_id, url, wait_until, snapshot }) =>
+    runAction(can_id, 'navigate', { url, waitUntil: wait_until, snapshot }),
 );
 
 server.registerTool(
@@ -202,14 +202,14 @@ server.registerTool(
       'to click, type, select_option, hover and scroll. Refs are valid until the page changes; take a new snapshot after navigation or DOM changes. ' +
       'Returns plain text only.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       max_chars: z.number().int().min(100).optional().describe('Truncate output to this many characters. Default 12000.'),
     },
   },
-  async ({ box_id, max_chars }) => {
+  async ({ can_id, max_chars }) => {
     try {
       const r = await withDaemon((c) =>
-        c.action(box_id, 'snapshot', stripUndefined({ maxChars: max_chars })),
+        c.action(can_id, 'snapshot', stripUndefined({ maxChars: max_chars })),
       );
       if (!r.ok) return textResult(`error: ${r.error ?? 'snapshot failed'}`, true);
       return textResult(String(r.result ?? ''));
@@ -223,12 +223,12 @@ server.registerTool(
   'click',
   {
     description: 'Click an element by ref (preferred) or selector. Use refs from the latest snapshot.',
-    inputSchema: { box_id: boxId, ref, selector, snapshot: snapshotFlag(true) },
+    inputSchema: { can_id: canId, ref, selector, snapshot: snapshotFlag(true) },
   },
-  ({ box_id, ref: r, selector: s, snapshot }) => {
+  ({ can_id, ref: r, selector: s, snapshot }) => {
     const missing = missingTarget(r, s);
     if (missing) return Promise.resolve(missing);
-    return runAction(box_id, 'click', { ref: r, selector: s, snapshot });
+    return runAction(can_id, 'click', { ref: r, selector: s, snapshot });
   },
 );
 
@@ -239,7 +239,7 @@ server.registerTool(
       'Type text into an input by ref (preferred) or selector. Clears the field first unless clear is false. ' +
       'Set submit to press Enter afterwards.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       ref,
       selector,
       text: z.string().describe('Text to type.'),
@@ -248,10 +248,10 @@ server.registerTool(
       snapshot: snapshotFlag(true),
     },
   },
-  ({ box_id, ref: r, selector: s, text, clear, submit, snapshot }) => {
+  ({ can_id, ref: r, selector: s, text, clear, submit, snapshot }) => {
     const missing = missingTarget(r, s);
     if (missing) return Promise.resolve(missing);
-    return runAction(box_id, 'type', { ref: r, selector: s, text, clear, submit, snapshot });
+    return runAction(can_id, 'type', { ref: r, selector: s, text, clear, submit, snapshot });
   },
 );
 
@@ -262,12 +262,12 @@ server.registerTool(
       'Press a key on the focused element. Keys: Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, ' +
       'PageUp, PageDown, Home, End, Space, or a single character.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       key: z.string().min(1).describe('Key name, e.g. "Enter" or "Tab".'),
       snapshot: snapshotFlag(false),
     },
   },
-  ({ box_id, key, snapshot }) => runAction(box_id, 'press', { key, snapshot }),
+  ({ can_id, key, snapshot }) => runAction(can_id, 'press', { key, snapshot }),
 );
 
 server.registerTool(
@@ -275,13 +275,13 @@ server.registerTool(
   {
     description: 'Scroll the page, or the element given by ref, in a direction. Default is down by 600px.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       direction: z.enum(['up', 'down', 'left', 'right']).optional().describe('Default "down".'),
       amount: z.number().int().min(1).optional().describe('Pixels to scroll. Default 600.'),
       ref,
     },
   },
-  ({ box_id, direction, amount, ref: r }) => runAction(box_id, 'scroll', { direction, amount, ref: r }),
+  ({ can_id, direction, amount, ref: r }) => runAction(can_id, 'scroll', { direction, amount, ref: r }),
 );
 
 server.registerTool(
@@ -289,16 +289,16 @@ server.registerTool(
   {
     description: 'Choose an option in a <select> dropdown by its value or visible label.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       ref,
       selector,
       value: z.string().min(1).describe('Option value or visible label.'),
     },
   },
-  ({ box_id, ref: r, selector: s, value }) => {
+  ({ can_id, ref: r, selector: s, value }) => {
     const missing = missingTarget(r, s);
     if (missing) return Promise.resolve(missing);
-    return runAction(box_id, 'select', { ref: r, selector: s, value });
+    return runAction(can_id, 'select', { ref: r, selector: s, value });
   },
 );
 
@@ -306,12 +306,12 @@ server.registerTool(
   'hover',
   {
     description: 'Move the mouse over an element by ref or selector, to reveal menus or tooltips.',
-    inputSchema: { box_id: boxId, ref, selector },
+    inputSchema: { can_id: canId, ref, selector },
   },
-  ({ box_id, ref: r, selector: s }) => {
+  ({ can_id, ref: r, selector: s }) => {
     const missing = missingTarget(r, s);
     if (missing) return Promise.resolve(missing);
-    return runAction(box_id, 'hover', { ref: r, selector: s });
+    return runAction(can_id, 'hover', { ref: r, selector: s });
   },
 );
 
@@ -320,15 +320,15 @@ server.registerTool(
   {
     description: 'Take a JPEG screenshot of the visible viewport (or the full page). Returned as an image.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       full_page: z.boolean().default(false).describe('Capture the whole scrollable page. Default false.'),
       quality: z.number().int().min(1).max(100).optional().describe('JPEG quality 1-100. Default 70.'),
     },
   },
-  ({ box_id, full_page, quality }) =>
+  ({ can_id, full_page, quality }) =>
     tool(async () => {
       const r = await withDaemon((c) =>
-        c.action(box_id, 'screenshot', stripUndefined({ fullPage: full_page, quality })),
+        c.action(can_id, 'screenshot', stripUndefined({ fullPage: full_page, quality })),
       );
       if (!r.ok) return textResult(`error: ${r.error ?? 'screenshot failed'}`, true);
       const shot = r.result as { data: string; mime?: string };
@@ -347,29 +347,29 @@ server.registerTool(
     description:
       'Run a JavaScript expression in the page and return its JSON-serializable value. Use for reading page state, not for clicking.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       expression: z.string().min(1).describe('JavaScript expression, e.g. "document.title".'),
     },
   },
-  ({ box_id, expression }) => runAction(box_id, 'evaluate', { expression }),
+  ({ can_id, expression }) => runAction(can_id, 'evaluate', { expression }),
 );
 
 server.registerTool(
   'back',
-  { description: 'Go back in the box history.', inputSchema: { box_id: boxId } },
-  ({ box_id }) => runAction(box_id, 'back'),
+  { description: 'Go back in the can history.', inputSchema: { can_id: canId } },
+  ({ can_id }) => runAction(can_id, 'back'),
 );
 
 server.registerTool(
   'forward',
-  { description: 'Go forward in the box history.', inputSchema: { box_id: boxId } },
-  ({ box_id }) => runAction(box_id, 'forward'),
+  { description: 'Go forward in the can history.', inputSchema: { can_id: canId } },
+  ({ can_id }) => runAction(can_id, 'forward'),
 );
 
 server.registerTool(
   'reload',
-  { description: 'Reload the current page.', inputSchema: { box_id: boxId } },
-  ({ box_id }) => runAction(box_id, 'reload'),
+  { description: 'Reload the current page.', inputSchema: { can_id: canId } },
+  ({ can_id }) => runAction(can_id, 'reload'),
 );
 
 server.registerTool(
@@ -377,24 +377,24 @@ server.registerTool(
   {
     description: 'Wait until text or a CSS selector appears on the page. Fails after timeout_ms.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       text: z.string().optional().describe('Visible text to wait for.'),
       selector: z.string().optional().describe('CSS selector to wait for.'),
       timeout_ms: z.number().int().min(1).optional().describe('Timeout in ms. Default 10000.'),
     },
   },
-  ({ box_id, text, selector: s, timeout_ms }) => {
+  ({ can_id, text, selector: s, timeout_ms }) => {
     if (text === undefined && s === undefined) {
       return Promise.resolve(textResult('error: give either text or selector', true));
     }
-    return runAction(box_id, 'wait_for', { text, selector: s, timeoutMs: timeout_ms });
+    return runAction(can_id, 'wait_for', { text, selector: s, timeoutMs: timeout_ms });
   },
 );
 
 server.registerTool(
   'tabs_list',
-  { description: 'List the tabs open in the box, with the active one marked.', inputSchema: { box_id: boxId } },
-  ({ box_id }) => runAction(box_id, 'tabs_list'),
+  { description: 'List the tabs open in the can, with the active one marked.', inputSchema: { can_id: canId } },
+  ({ can_id }) => runAction(can_id, 'tabs_list'),
 );
 
 server.registerTool(
@@ -402,11 +402,11 @@ server.registerTool(
   {
     description: 'Make the tab at index (from tabs_list) the active tab. New popups become active automatically.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       index: z.number().int().min(0).describe('Tab index from tabs_list.'),
     },
   },
-  ({ box_id, index }) => runAction(box_id, 'tab_switch', { index }),
+  ({ can_id, index }) => runAction(can_id, 'tab_switch', { index }),
 );
 
 server.registerTool(
@@ -416,13 +416,13 @@ server.registerTool(
       'Sign in on the current site using a credential the user stored in Samen. Fills and submits the form. ' +
       'You never see the password. Pick credential_id from credentials_list if the site has more than one.',
     inputSchema: {
-      box_id: boxId,
+      can_id: canId,
       credential_id: z.string().optional().describe('Credential id from credentials_list. Default: the one matching the current site.'),
       snapshot: snapshotFlag(true),
     },
   },
-  ({ box_id, credential_id, snapshot }) =>
-    runAction(box_id, 'login', { credentialId: credential_id, snapshot }),
+  ({ can_id, credential_id, snapshot }) =>
+    runAction(can_id, 'login', { credentialId: credential_id, snapshot }),
 );
 
 server.registerTool(

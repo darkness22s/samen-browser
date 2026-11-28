@@ -72,7 +72,7 @@ export class BoxManager extends EventEmitter {
   async create(opts: CreateBoxOptions = {}): Promise<BoxInfo> {
     const settings = this.settings.get();
     if (this.#boxes.size >= settings.maxBoxes) {
-      throw new Error(`Box limit reached (maxBoxes = ${settings.maxBoxes})`);
+      throw new Error(`Can limit reached (max cans = ${settings.maxBoxes})`);
     }
     const id = this.#newId();
     const profile = opts.profile?.trim() ? sanitize(opts.profile) : null;
@@ -139,7 +139,7 @@ export class BoxManager extends EventEmitter {
 
   get(id: string): BoxInfo {
     const e = this.#boxes.get(id);
-    if (!e) throw new Error(`No box ${id}`);
+    if (!e) throw new Error(`No can ${id}`);
     return e.box.info();
   }
 
@@ -156,7 +156,7 @@ export class BoxManager extends EventEmitter {
    */
   async close(id: string, reason = 'closed by client'): Promise<void> {
     const e = this.#boxes.get(id);
-    if (!e) throw new Error(`No box ${id}`);
+    if (!e) throw new Error(`No can ${id}`);
     await e.box.close(reason);
     await this.#cleanup(id);
   }
@@ -169,7 +169,7 @@ export class BoxManager extends EventEmitter {
   async action(id: string, name: string, args: Record<string, any> = {}): Promise<ActionResult> {
     const e = this.#boxes.get(id);
     const t0 = performance.now();
-    if (!e) return { ok: false, error: `No box ${id}`, ms: 0 };
+    if (!e) return { ok: false, error: `No can ${id}`, ms: 0 };
     try {
       const result = await e.box.run(name, args);
       return { ok: true, result, ms: Math.round((performance.now() - t0) * 10) / 10 };
@@ -197,7 +197,7 @@ export class BoxManager extends EventEmitter {
 
   #require(id: string): Box {
     const e = this.#boxes.get(id);
-    if (!e) throw new Error(`No box ${id}`);
+    if (!e) throw new Error(`No can ${id}`);
     return e.box;
   }
 
@@ -227,7 +227,7 @@ export class BoxManager extends EventEmitter {
   #newId(): string {
     for (;;) {
       const bytes = randomBytes(4);
-      let s = 'b-';
+      let s = 'c-';
       for (const b of bytes) s += ID_ALPHABET[b % 36];
       if (!this.#boxes.has(s)) return s;
     }
