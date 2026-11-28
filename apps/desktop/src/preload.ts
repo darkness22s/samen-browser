@@ -40,6 +40,12 @@ const api: SamenApi = {
   getMcpConfig: () => call('getMcpConfig'),
   daemonInfo: () => call('daemonInfo'),
   getLogs: (id) => call('getLogs', id),
+  setTitleBarTheme: (theme) => ipcRenderer.send('samen:setTitleBarTheme', theme),
 };
 
 contextBridge.exposeInMainWorld('samen', api);
+
+// Lets the stylesheet pick the platform's window-controls geometry (it differs per OS).
+window.addEventListener('DOMContentLoaded', () => {
+  document.documentElement.dataset.platform = process.platform;
+});

@@ -149,7 +149,19 @@ const handlers: Record<string, Handler> = {
   }),
 };
 
+// Native window-controls colours per page theme. Must match the --bg / --muted tokens in styles.css.
+const OVERLAY_HEIGHT = 48;
+const OVERLAY_COLORS = {
+  dark: { color: '#18191b', symbolColor: '#9c9ea3' },
+  light: { color: '#eff0f1', symbolColor: '#5b5c5e' },
+} as const;
+
 function registerIpc(): void {
+  ipcMain.on('samen:setTitleBarTheme', (_e, theme: unknown) => {
+    if (process.platform === 'darwin' || !win || win.isDestroyed()) return;
+    if (theme !== 'dark' && theme !== 'light') return;
+    win.setTitleBarOverlay({ ...OVERLAY_COLORS[theme], height: OVERLAY_HEIGHT });
+  });
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(`samen:${name}`, async (_e, ...args: unknown[]) => {
       try {
@@ -181,6 +193,11 @@ function createWindow(): void {
     title: 'Samen',
     // Dark base whatever the OS says; the renderer's Theme setting decides the page colours.
     backgroundColor: '#18191b',
+    // No system title bar: the app header is the top of the window. Windows keeps its native
+    // min/max/close buttons as an overlay; macOS keeps its traffic lights inset into the header.
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const }
+      : { titleBarStyle: 'hidden' as const, titleBarOverlay: { ...OVERLAY_COLORS.dark, height: OVERLAY_HEIGHT } }),
     show: false,
     autoHideMenuBar: true,
     webPreferences: {

@@ -21,6 +21,12 @@ export function applyTheme(choice: ThemeChoice = getTheme()): void {
   const resolved = choice === 'system' ? (media?.matches ? 'light' : 'dark') : choice;
   document.documentElement.dataset.theme = resolved;
   document.documentElement.dataset.themeChoice = choice;
+  try {
+    // Keeps the native window controls (drawn by the OS over the header) in step with the page.
+    window.samen?.setTitleBarTheme(resolved);
+  } catch {
+    /* bridge unavailable: the controls keep their current colours */
+  }
 }
 
 export function setTheme(choice: ThemeChoice): void {

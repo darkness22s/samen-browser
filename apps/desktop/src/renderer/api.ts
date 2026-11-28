@@ -45,6 +45,7 @@ function unavailableApi(): SamenApi {
     getMcpConfig: fail as () => Promise<McpConfig>,
     daemonInfo: (() => Promise.resolve({ connected: false } as DaemonInfo)) as () => Promise<DaemonInfo>,
     getLogs: fail as (id: string) => Promise<ActionLogEntry[]>,
+    setTitleBarTheme: () => {},
   };
   return api;
 }

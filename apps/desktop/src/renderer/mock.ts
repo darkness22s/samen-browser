@@ -583,6 +583,10 @@ export function createMockApi(): SamenApi {
       return { connected: false };
     },
 
+    setTitleBarTheme() {
+      /* no native window controls in the mock */
+    },
+
     async getLogs(id: string) {
       return recentLogs
         .filter((e): e is Extract<SamenEvent, { type: 'box:log' }> => e.type === 'box:log' && e.boxId === id)

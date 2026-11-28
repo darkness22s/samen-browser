@@ -111,4 +111,6 @@ export interface SamenApi {
   daemonInfo(): Promise<DaemonInfo>;
   /** Action history of a box (at most 200 entries, oldest first). */
   getLogs(id: string): Promise<ActionLogEntry[]>;
+  /** Colours the native window controls (Windows/Linux) to match the page theme. No-op elsewhere. */
+  setTitleBarTheme(theme: 'dark' | 'light'): void;
 }

@@ -91,6 +91,7 @@ export class FocusView {
 
     this.el = h('section', { class: 'focus', hidden: true },
       h('div', { class: 'stage' }, h('div', { class: 'stage-frame' }, this.img)),
+      h('div', { class: 'focus-drag', 'aria-hidden': 'true' }), // window drag strip; the bar above stays clickable
       bar,
       this.logPanel,
     );
