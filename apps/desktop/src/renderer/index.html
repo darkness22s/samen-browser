@@ -1,5 +1,11 @@
 <!doctype html>
-<html lang="en">
+<!--
+  Samen desktop. Kind: software (a developer tool). Deal (taste skill, start.mjs):
+  palette graphite-safety-orange (a graphite room with one safety-orange signal: the colour of a
+  live machine you keep an eye on), type host (Host Grotesk + JetBrains Mono), radius sharp,
+  buttons arrow, mark wordmark. Dark by default; light from the palette's inverse tokens.
+-->
+<html lang="en" data-theme="dark" data-radius="sharp" data-buttons="arrow">
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'">
@@ -10,18 +16,25 @@
 </head>
 <body>
   <div class="shell">
-    <main class="panel" id="panel">
-      <header class="bar">
-        <button type="button" class="icon-btn" id="btn-settings" aria-label="Settings" title="Settings">
-          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span>
-        </button>
-        <button type="button" class="icon-btn" id="btn-new" aria-label="New box" title="New box">
-          <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
-        </button>
-      </header>
-      <p class="notice" id="notice" role="status" hidden></p>
-      <div class="view" id="view"></div>
-    </main>
+    <header class="bar">
+      <div class="bar-in wrap">
+        <div class="bar-left">
+          <button type="button" class="icon-btn" id="btn-settings" aria-label="Settings" title="Settings">
+            <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span>
+          </button>
+          <span class="wordmark">samen</span>
+          <span class="count" id="count" hidden></span>
+        </div>
+        <div class="bar-right">
+          <button type="button" class="btn btn--primary" id="btn-new">
+            <span>Open a box</span>
+            <svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+    <p class="notice" id="notice" role="status" hidden></p>
+    <main class="view wrap" id="view"></main>
   </div>
   <div id="sheet-root"></div>
   <script src="app.js"></script>

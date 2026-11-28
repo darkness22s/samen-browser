@@ -1,33 +1,65 @@
 import { type Box, attachFrameTarget, retainFrames } from '../api';
-import { h, icon } from '../dom';
+import { h, hostOf, icon } from '../dom';
 
 export interface GridHandlers {
   open(id: string): void;
   close(id: string): void;
+  create(): void;
 }
 
 interface Card {
   root: HTMLElement;
   open: HTMLButtonElement;
   img: HTMLImageElement;
+  dot: HTMLElement;
+  name: HTMLElement;
+  host: HTMLElement;
   detachFrame: () => void;
   release: (() => void) | null;
 }
 
-// Renders the box grid: one live thumbnail per box and nothing else.
+const BLANK = 'about:blank';
+
+const STATUS_LABEL: Record<string, string> = {
+  starting: 'Starting',
+  idle: 'Idle',
+  busy: 'Working',
+  error: 'Error',
+  closed: 'Closed',
+};
+
+const ARROW = '<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg>';
+
+// Renders the box grid: a centered, three-per-row field of live thumbnails with one slim footer each.
 // Cards are kept in the DOM and patched in place, so a thumbnail never flashes when a frame arrives.
 export class GridView {
   readonly el: HTMLElement;
   private readonly grid: HTMLElement;
   private readonly empty: HTMLElement;
+  private readonly emptyTitle: HTMLElement;
+  private readonly emptySub: HTMLElement;
+  private readonly emptyBtn: HTMLButtonElement;
   private readonly cards = new Map<string, Card>();
   private readonly cardIds = new WeakMap<Element, string>();
   private readonly io: IntersectionObserver;
   private forced: number | null = null;
+  private offline = false;
 
   constructor(private readonly handlers: GridHandlers) {
     this.grid = h('div', { class: 'grid' });
-    this.empty = h('p', { class: 'grid-empty', hidden: true }, 'No boxes running');
+    this.emptyTitle = h('h2', { class: 'empty-title' }, 'No boxes running');
+    this.emptySub = h('p', { class: 'empty-sub' });
+    this.setEmptySub(false);
+    const openBtn = h('button', { type: 'button', class: 'btn btn--primary', onclick: () => this.handlers.create() },
+      h('span', null, 'Open a box'));
+    openBtn.insertAdjacentHTML('beforeend', ARROW);
+    this.emptyBtn = openBtn;
+    // Six ghost frames where boxes will stand, under the words.
+    const ghost = h('div', { class: 'ghost', 'aria-hidden': 'true' }, ...Array.from({ length: 6 }, () => h('span')));
+    this.empty = h('div', { class: 'grid-empty', hidden: true },
+      ghost,
+      h('div', { class: 'empty-copy' }, this.emptyTitle, this.emptySub, openBtn),
+    );
     this.el = h('div', { class: 'grid-view' }, this.grid, this.empty);
 
     // Subscribe to frames only for cards that are on screen.
@@ -46,8 +78,21 @@ export class GridView {
     }, { rootMargin: '80px' });
   }
 
-  setEmpty(text: string): void {
-    this.empty.textContent = text;
+  /** Empty-state copy: offline when the daemon is not reachable. */
+  setOffline(offline: boolean): void {
+    if (this.offline === offline) return;
+    this.offline = offline;
+    this.emptyTitle.textContent = offline ? 'The daemon is not running' : 'No boxes running';
+    this.setEmptySub(offline);
+    this.emptyBtn.hidden = offline;
+  }
+
+  private setEmptySub(offline: boolean): void {
+    if (offline) {
+      this.emptySub.replaceChildren('Samen reconnects on its own once the daemon is back.');
+      return;
+    }
+    this.emptySub.replaceChildren('An agent opens one with ', h('code', null, 'box_create'), '. You can open one here too.');
   }
 
   update(boxes: Box[]): void {
@@ -67,6 +112,10 @@ export class GridView {
 
     // Keep DOM order equal to box order without touching nodes that are in place.
     let cursor: Element | null = this.grid.firstElementChild;
+    boxes.forEach((b, i) => {
+      const idx = this.cards.get(b.id)!.root.querySelector('.card-index');
+      if (idx) idx.textContent = String(i + 1).padStart(2, '0');
+    });
     for (const b of boxes) {
       const root = this.cards.get(b.id)!.root;
       if (cursor === root) {
@@ -116,6 +165,12 @@ export class GridView {
       },
     }, icon('close'));
 
+    const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
+    const index = h('span', { class: 'card-index', 'aria-hidden': 'true' });
+    const name = h('span', { class: 'card-name' });
+    const host = h('span', { class: 'card-host' });
+    const foot = h('div', { class: 'card-foot' }, dot, index, name, host);
+
     // Delete closes the focused card; Enter opens it through the button's own click.
     root.addEventListener('keydown', e => {
       if (e.key === 'Delete') {
@@ -124,13 +179,21 @@ export class GridView {
       }
     });
 
-    root.append(open, close);
-    return { root, open, img, detachFrame: attachFrameTarget(id, img), release: null };
+    root.append(open, close, foot);
+    return { root, open, img, dot, name, host, detachFrame: attachFrameTarget(id, img), release: null };
   }
 
   private paint(card: Card, b: Box): void {
+    const blank = !b.url || b.url === BLANK;
+    const label = b.name || b.title || 'Untitled box';
     card.root.dataset.status = b.status;
-    card.open.setAttribute('aria-label', `Open ${b.name}`);
+    card.root.classList.toggle('is-blank', blank);
+    card.open.setAttribute('aria-label', `Open ${label}`);
+    card.dot.title = STATUS_LABEL[b.status] ?? b.status;
+    card.name.textContent = label;
+    card.name.title = label;
+    card.host.textContent = blank ? 'new tab' : hostOf(b.url);
+    card.host.title = blank ? '' : b.url;
   }
 
   private removeCard(id: string): void {

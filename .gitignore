@@ -8,3 +8,6 @@ out
 .samen-test-shots/
 .claude/skills/
 *.tsbuildinfo
+
+# taste skill build state (local design checks)
+.taste-skill/

@@ -20,7 +20,8 @@ export const DEFAULT_SETTINGS: Settings = {
   persistProfiles: false,
   headless: true,
   maxBoxes: 12,
-  screencast: { quality: 55, maxWidth: 800, maxHeight: 600, everyNthFrame: 2 },
+  // Full viewport size, so the desktop's full-screen view is sharp; frames only flow on repaints.
+  screencast: { quality: 60, maxWidth: 1280, maxHeight: 800, everyNthFrame: 2 },
 };
 
 export type SettingsPatch = {

@@ -28,6 +28,8 @@ export class FocusView {
   private boxId: string | null = null;
   private readonly img: HTMLImageElement;
   private readonly url: HTMLElement;
+  private readonly name: HTMLElement;
+  private readonly status: HTMLElement;
   private readonly logBtn: HTMLButtonElement;
   private readonly logPanel: HTMLElement;
   private readonly logList: HTMLOListElement;
@@ -42,6 +44,11 @@ export class FocusView {
     this.img.addEventListener('load', () => this.img.classList.add('is-live'));
 
     this.url = h('span', { class: 'focus-url' });
+    this.name = h('span', { class: 'focus-name' });
+    this.status = h('span', { class: 'focus-status', 'data-status': 'idle' },
+      h('span', { class: 'dot', 'aria-hidden': 'true' }),
+      this.name,
+    );
 
     this.logBtn = h('button', {
       type: 'button',
@@ -60,6 +67,7 @@ export class FocusView {
         title: 'Back (Esc)',
         onclick: () => this.handlers.back(),
       }, icon('back')),
+      this.status,
       this.url,
       this.logBtn,
       h('button', {
@@ -82,7 +90,7 @@ export class FocusView {
     );
 
     this.el = h('section', { class: 'focus', hidden: true },
-      h('div', { class: 'stage' }, this.img),
+      h('div', { class: 'stage' }, h('div', { class: 'stage-frame' }, this.img)),
       bar,
       this.logPanel,
     );
@@ -157,6 +165,10 @@ export class FocusView {
   }
 
   private paint(b: Box): void {
+    const label = b.name || b.title || 'Untitled box';
+    this.status.dataset.status = b.status;
+    this.name.textContent = label;
+    this.name.title = label;
     this.url.textContent = b.url === 'about:blank' ? '' : b.url;
     this.url.title = b.url;
   }

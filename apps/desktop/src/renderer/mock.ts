@@ -64,9 +64,9 @@ const SEEDS: Array<{
     scene: 'form',
     ageMin: 42,
     pages: [
-      { url: 'https://github.example/login', title: 'Sign in' },
-      { url: 'https://github.example/dashboard', title: 'Dashboard' },
-      { url: 'https://github.example/settings/tokens', title: 'Personal access tokens' },
+      { url: 'https://github.localhost/login', title: 'Sign in' },
+      { url: 'https://github.localhost/dashboard', title: 'Dashboard' },
+      { url: 'https://github.localhost/settings/tokens', title: 'Personal access tokens' },
     ],
     last: { name: 'login', ms: 1840, ok: true, agoSec: 70 },
   },
@@ -78,8 +78,8 @@ const SEEDS: Array<{
     scene: 'table',
     ageMin: 19,
     pages: [
-      { url: 'https://shop.example/pricing', title: 'Pricing' },
-      { url: 'https://shop.example/plans/team', title: 'Team plan' },
+      { url: 'https://shop.localhost/pricing', title: 'Pricing' },
+      { url: 'https://shop.localhost/plans/team', title: 'Team plan' },
     ],
     last: { name: 'snapshot', ms: 96, ok: true, agoSec: 4 },
   },
@@ -91,8 +91,8 @@ const SEEDS: Array<{
     scene: 'article',
     ageMin: 11,
     pages: [
-      { url: 'https://docs.example/guide/install', title: 'Install guide' },
-      { url: 'https://docs.example/api/search', title: 'Search API' },
+      { url: 'https://docs.localhost/guide/install', title: 'Install guide' },
+      { url: 'https://docs.localhost/api/search', title: 'Search API' },
     ],
     last: { name: 'type', ms: 212, ok: true, agoSec: 25 },
   },
@@ -104,9 +104,9 @@ const SEEDS: Array<{
     scene: 'form',
     ageMin: 7,
     pages: [
-      { url: 'https://store.example/cart', title: 'Cart (2 items)' },
-      { url: 'https://store.example/checkout', title: 'Checkout' },
-      { url: 'https://store.example/order/confirm', title: 'Order placed' },
+      { url: 'https://store.localhost/cart', title: 'Cart (2 items)' },
+      { url: 'https://store.localhost/checkout', title: 'Checkout' },
+      { url: 'https://store.localhost/order/confirm', title: 'Order placed' },
     ],
     last: { name: 'click', ms: 5012, ok: false, agoSec: 12 },
   },
@@ -118,8 +118,8 @@ const SEEDS: Array<{
     scene: 'article',
     ageMin: 3,
     pages: [
-      { url: 'https://news.example/latest', title: 'Latest headlines' },
-      { url: 'https://news.example/world/article-1842', title: 'Markets open higher' },
+      { url: 'https://news.localhost/latest', title: 'Latest headlines' },
+      { url: 'https://news.localhost/world/article-1842', title: 'Markets open higher' },
     ],
     last: { name: 'wait_for', ms: 640, ok: true, agoSec: 40 },
   },
@@ -271,9 +271,9 @@ export function createMockApi(): SamenApi {
   };
 
   const credentials: StoredCredential[] = [
-    { id: 'cr_gh1', site: 'github.example', label: 'Work account', username: 'dev-team', loginUrl: 'https://github.example/login', hasPassword: true, password: 'mock-only' },
-    { id: 'cr_gh2', site: 'github.example', label: 'Bot account', username: 'samen-bot', hasPassword: true, password: 'mock-only' },
-    { id: 'cr_st1', site: 'store.example', label: 'Staging shop', username: 'qa@acme.example', loginUrl: 'https://store.example/login', hasPassword: true, password: 'mock-only' },
+    { id: 'cr_gh1', site: 'github.localhost', label: 'Work account', username: 'dev-team', loginUrl: 'https://github.localhost/login', hasPassword: true, password: 'mock-only' },
+    { id: 'cr_gh2', site: 'github.localhost', label: 'Bot account', username: 'samen-bot', hasPassword: true, password: 'mock-only' },
+    { id: 'cr_st1', site: 'store.localhost', label: 'Staging shop', username: 'qa@acme.localhost', loginUrl: 'https://store.localhost/login', hasPassword: true, password: 'mock-only' },
   ];
 
   const profileStore: Array<{ name: string; sizeBytes: number; updatedAt: number }> = [

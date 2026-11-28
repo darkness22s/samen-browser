@@ -1,5 +1,32 @@
 import type { CredentialInput, CredentialRedacted, DaemonInfo, McpConfig, ProfileInfo, SamenApi, Settings } from '../api';
 import { ago, bytes, h, icon, mcpBlock } from '../dom';
+import { type ThemeChoice, getTheme, setTheme } from '../theme';
+
+const THEME_OPTIONS: Array<[ThemeChoice, string]> = [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']];
+
+function themeRow(): HTMLElement {
+  const current = getTheme();
+  const buttons = THEME_OPTIONS.map(([value, label]) => h('button', {
+    type: 'button',
+    class: 'seg-btn',
+    'aria-pressed': current === value ? 'true' : 'false',
+    onclick: () => {
+      setTheme(value);
+      for (const b of row.querySelectorAll<HTMLElement>('.seg-btn')) {
+        b.setAttribute('aria-pressed', b.dataset.value === value ? 'true' : 'false');
+      }
+    },
+    'data-value': value,
+  }, label));
+  const row = h('div', { class: 'theme-row' },
+    h('div', { class: 'switch-text' },
+      h('span', { class: 'row-title' }, 'Theme'),
+      h('span', { class: 'row-sub' }, 'Dark is the default. System follows the OS.'),
+    ),
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Theme' }, ...buttons),
+  );
+  return row;
+}
 
 interface CredForm {
   id: string | null;
@@ -92,7 +119,7 @@ export class SettingsSheet {
     this.generalBox = h('section', { class: 'sec', 'aria-labelledby': 'sec-general' });
 
     this.scrim = h('div', { class: 'scrim', onclick: () => this.hide() });
-    this.sheet = h('aside', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Settings' },
+    this.sheet = h('aside', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Settings', tabindex: '-1' },
       h('header', { class: 'sheet-head' },
         h('h2', { class: 'sheet-title' }, 'Settings'),
         this.closeBtn,
@@ -116,9 +143,12 @@ export class SettingsSheet {
     this.returnFocus = document.activeElement as HTMLElement | null;
     this.opened = true;
     this.el.hidden = false;
-    requestAnimationFrame(() => this.sheet.classList.add('is-open'));
+    // Set the open state now (no rAF): the transition runs from the next style flush.
+    void this.sheet.offsetWidth;
+    this.sheet.classList.add('is-open');
     await this.reload();
-    this.closeBtn.focus();
+    // Focus moves into the dialog for the keyboard; no ring for a pointer opening.
+    (this.sheet.focus as (o?: { focusVisible?: boolean }) => void).call(this.sheet, { focusVisible: false });
   }
 
   hide(): void {
@@ -173,7 +203,7 @@ export class SettingsSheet {
         class: 'btn btn--secondary',
         onclick: () => this.openForm(null),
         disabled: this.form !== null,
-      }, icon('plus'), 'Add'),
+      }, icon('plus'), 'Add a login'),
     );
 
     const parts: Node[] = [head];
@@ -439,12 +469,13 @@ export class SettingsSheet {
           h('h3', { class: 'sec-title', id: 'sec-general' }, 'General'),
         ),
       ),
+      themeRow(),
       switchRow('Headless',
         s.headless ? 'Boxes run without a visible window.' : 'Boxes open in a visible window.',
         s.headless,
         () => void this.setSetting({ headless: !s.headless })),
       maxInput.wrap,
-      h('p', { class: 'status-line' }, d.connected
+      h('p', { class: d.connected ? 'status-line is-on' : 'status-line' }, d.connected
         ? `Daemon running on port ${d.port ?? '?'}.`
         : 'Daemon not running.'),
       h('div', { class: 'sub-sec' },

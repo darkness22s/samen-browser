@@ -18,6 +18,8 @@ export function resolveApi(): { api: SamenApi; mock: boolean } {
   const forceMock = new URLSearchParams(location.search).get('mock') === '1';
   if (forceMock) return { api: createMockApi(), mock: true };
   if (window.samen) return { api: window.samen, mock: false };
+  // Opened in a plain browser over http (design checks, previews): show the demo data.
+  if (location.protocol === 'http:' || location.protocol === 'https:') return { api: createMockApi(), mock: true };
   return { api: unavailableApi(), mock: false };
 }
 

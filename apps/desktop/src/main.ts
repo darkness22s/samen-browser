@@ -172,7 +172,6 @@ function registerIpc(): void {
 // ---- window ------------------------------------------------------------------
 
 function createWindow(): void {
-  const dark = nativeTheme.shouldUseDarkColors;
   const [w, h] = (process.env.SAMEN_CAPTURE_SIZE ?? '1360x880').split('x').map(Number);
   win = new BrowserWindow({
     width: w,
@@ -180,7 +179,8 @@ function createWindow(): void {
     minWidth: 760,
     minHeight: 560,
     title: 'Samen',
-    backgroundColor: dark ? '#0b0b0c' : '#f7f7f8',
+    // Dark base whatever the OS says; the renderer's Theme setting decides the page colours.
+    backgroundColor: '#18191b',
     show: false,
     autoHideMenuBar: true,
     webPreferences: {

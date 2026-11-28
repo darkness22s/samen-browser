@@ -2,6 +2,10 @@ import { type Box, type DaemonInfo, type McpConfig, bindFrameApi, deliverFrame, 
 import { GridView } from './views/grid';
 import { FocusView, type LogEntry } from './views/focus';
 import { SettingsSheet } from './views/settings';
+import { applyTheme } from './theme';
+import { h } from './dom';
+
+applyTheme();
 
 
 const byId = <T extends HTMLElement>(id: string): T => {
@@ -25,6 +29,8 @@ async function boot(): Promise<void> {
   }
 
   const noticeEl = byId('notice');
+  const countEl = byId('count');
+  const newBtn = byId<HTMLButtonElement>('btn-new');
   const viewRoot = byId('view');
   const sheetRoot = byId('sheet-root');
 
@@ -47,7 +53,12 @@ async function boot(): Promise<void> {
   };
 
   function paint(): void {
-    grid.setEmpty(daemon.connected || mock ? 'No boxes running' : 'Samen is not running');
+    grid.setOffline(!(daemon.connected || mock));
+    const n = boxes.size;
+    const busy = [...boxes.values()].filter(b => b.status === 'busy').length;
+    countEl.hidden = n === 0;
+    newBtn.hidden = n === 0; // the empty state carries its own button: one per screen
+    countEl.replaceChildren(h('b', null, String(n)), n === 1 ? ' box' : ' boxes', busy ? ` · ${busy} working` : '');
     if (route !== null) {
       const b = boxes.get(route);
       if (!b) {
@@ -103,6 +114,7 @@ async function boot(): Promise<void> {
   const grid = new GridView({
     open: openBox,
     close: id => void closeBox(id),
+    create: () => void createBox(),
   });
 
   const focus = new FocusView({
