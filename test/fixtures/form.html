@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Form fixture</title></head>
+<body>
+<h1>Form fixture</h1>
+<p>Some visible text here.</p>
+<a href="/account.html">Docs link</a>
+<label>Email <input type="text" id="email" name="email"></label>
+<label><input type="checkbox" id="remember" name="remember"> Remember me</label>
+<label>Country
+  <select id="country" name="country">
+    <option value="">Choose</option>
+    <option value="NL">Netherlands</option>
+    <option value="US">United States</option>
+  </select>
+</label>
+<button id="go" type="button" onclick="document.getElementById('out').textContent = 'clicked'">Go</button>
+<div id="out"></div>
+<a href="/popup.html" target="_blank" id="popup-link">Open popup</a>
+</body>
+</html>

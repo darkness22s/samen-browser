@@ -1,0 +1,19 @@
+{
+  "name": "@samen/desktop",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "description": "Samen desktop app: live view of every box an agent controls",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "npm run build && electron ."
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "@samen/core": "*"
+  }
+}

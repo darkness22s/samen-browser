@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Two-step login fixture</title></head>
+<body>
+<h1>Sign in</h1>
+<form id="step1">
+  <label>Username <input type="email" id="user" name="username" autocomplete="username"></label>
+  <button type="submit" id="next">Next</button>
+</form>
+<form id="step2" style="display:none">
+  <label>Password <input type="password" id="pass" name="password" autocomplete="current-password"></label>
+  <button type="submit" id="signin">Sign in</button>
+  <div id="msg"></div>
+</form>
+<script>
+  document.getElementById('step1').addEventListener('submit', function (e) {
+    e.preventDefault();
+    document.getElementById('step1').style.display = 'none';
+    document.getElementById('step2').style.display = '';
+    document.getElementById('pass').focus();
+  });
+  document.getElementById('step2').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var u = document.getElementById('user').value;
+    var p = document.getElementById('pass').value;
+    if (u === 'test-user@example.test' && p === 'fixture-pass-123') {
+      document.cookie = 'session=ok; path=/; max-age=3600';
+      location = '/account.html';
+    } else {
+      document.getElementById('msg').textContent = 'invalid';
+    }
+  });
+</script>
+</body>
+</html>

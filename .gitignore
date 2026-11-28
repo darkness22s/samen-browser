@@ -1,0 +1,10 @@
+node_modules
+dist
+out
+*.log
+.DS_Store
+.samen-test*
+.claude/settings.local.json
+.samen-test-shots/
+.claude/skills/
+*.tsbuildinfo

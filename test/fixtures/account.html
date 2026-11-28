@@ -1,0 +1,10 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Account fixture</title></head>
+<body>
+<h1 id="status">Loading</h1>
+<script>
+  document.getElementById('status').textContent = document.cookie.indexOf('session=ok') !== -1 ? 'Welcome' : 'Signed out';
+</script>
+</body>
+</html>
