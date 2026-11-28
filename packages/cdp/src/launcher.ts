@@ -17,6 +17,8 @@ export interface ChromeProcess {
   connection: CDPConnection;
   pid: number;
   close(): Promise<void>;
+  /** Tail (last ~4 KB) of Chrome's stderr, for diagnostics after a crash or exit. */
+  stderrText(): string;
 }
 
 const STDERR_TAIL_BYTES = 4096;
@@ -176,5 +178,6 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromePro
     connection,
     pid: child.pid as number,
     close,
+    stderrText,
   };
 }

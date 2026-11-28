@@ -5,6 +5,7 @@ import { SettingsStore } from './settings.js';
 import { ProfileStore, sanitize } from './profiles.js';
 import { CredentialVault } from './vault.js';
 import { Box, type BoxInfo } from './box.js';
+import { appendDaemonLog } from './daemon-log.js';
 
 export interface BoxManagerOptions {
   dataDir?: string;
@@ -122,8 +123,9 @@ export class BoxManager extends EventEmitter {
       this.emit('box:log', entryLog);
     });
     box.on('frame', (f: { data: string; ts: number }) => this.emit('box:frame', { boxId: id, data: f.data, ts: f.ts }));
-    box.on('closed', () => {
-      void this.#cleanup(id);
+    box.on('diag', (message: string) => appendDaemonLog(this.dataDir, `box=${id} ${message}`));
+    box.on('closed', (info: BoxInfo & { reason: string; detail?: string }) => {
+      void this.#cleanup(id, info);
     });
 
     const info = box.info();
@@ -148,16 +150,19 @@ export class BoxManager extends EventEmitter {
     return [...e.logs];
   }
 
-  /** Close one box, release its profile lock, and delete its temp dir. */
-  async close(id: string): Promise<void> {
+  /**
+   * Close one box, release its profile lock, and delete its temp dir. `reason` is recorded in box:closed and
+   * in daemon.log.
+   */
+  async close(id: string, reason = 'closed by client'): Promise<void> {
     const e = this.#boxes.get(id);
     if (!e) throw new Error(`No box ${id}`);
-    await e.box.close();
+    await e.box.close(reason);
     await this.#cleanup(id);
   }
 
-  async closeAll(): Promise<void> {
-    await Promise.all([...this.#boxes.keys()].map((id) => this.close(id).catch(() => {})));
+  async closeAll(reason = 'daemon shutdown'): Promise<void> {
+    await Promise.all([...this.#boxes.keys()].map((id) => this.close(id, reason).catch(() => {})));
   }
 
   /** Run a named box action. Never throws: failures come back as { ok: false, error }. */
@@ -196,17 +201,23 @@ export class BoxManager extends EventEmitter {
     return e.box;
   }
 
-  /** Idempotent teardown of a box entry: forget it, release its lock, delete its temp dir, emit box:closed. */
-  #cleanup(id: string): Promise<void> {
+  /**
+   * Idempotent teardown of a box entry: forget it, release its lock, delete its temp dir, emit box:closed with
+   * the close reason, and append one line to daemon.log. `closed` is the Box's own 'closed' payload, if any.
+   */
+  #cleanup(id: string, closed?: BoxInfo & { reason: string; detail?: string }): Promise<void> {
     const pending = this.#closing.get(id);
     if (pending) return pending;
     const e = this.#boxes.get(id);
     if (!e) return Promise.resolve();
     this.#boxes.delete(id);
+    const reason = closed?.reason ?? 'closed (reason not recorded)';
     const p = (async () => {
       if (e.lockName) this.profiles.release(e.lockName);
       if (e.tempDir) await this.profiles.removeDir(e.tempDir).catch(() => {});
-      this.emit('box:closed', e.box.info());
+      const detail = closed?.detail ? ` ${closed.detail}` : '';
+      appendDaemonLog(this.dataDir, `box=${id} name=${e.box.name} closed reason="${reason}"${detail}`);
+      this.emit('box:closed', { ...e.box.info(), reason });
       this.#closing.delete(id);
     })();
     this.#closing.set(id, p);

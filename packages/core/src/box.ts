@@ -77,6 +77,8 @@ interface Tab {
   /** True between frameStartedLoading (main frame) and loadEventFired. */
   loading: boolean;
   loadWaiters: Set<() => void>;
+  /** Renderer crashes seen on this tab (Inspector.targetCrashed). */
+  crashes: number;
 }
 
 interface Waiter {
@@ -184,6 +186,10 @@ function hostOf(url: string): string {
   }
 }
 
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 function describeTarget(t: number | string): string {
   return typeof t === 'number' || /^\d+$/.test(String(t)) ? `ref ${t}` : `selector "${t}"`;
 }
@@ -194,26 +200,100 @@ function exceptionMessage(details: any): string {
   return String(desc ?? text).split('\n')[0];
 }
 
-/** Resolves true on the next `method` event of the session, false after timeoutMs (or on cancel). */
-function waitSession(session: CDPSession, method: string, timeoutMs: number): Waiter {
+interface Listen {
+  method: string;
+  /** Optional filter on the event params; the listen only counts when this returns true. */
+  match?: (params: any) => boolean;
+}
+
+/**
+ * Resolves true on the first event matching any of `listens`, false after timeoutMs or on cancel.
+ * Every listener is removed when the waiter finishes, whichever way it finishes.
+ */
+function waitAny(session: CDPSession, listens: Listen[], timeoutMs: number): Waiter {
   let done = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let resolveFn: (v: boolean) => void = () => {};
   const promise = new Promise<boolean>((r) => {
     resolveFn = r;
   });
+  const handlers: Array<[string, (p: any) => void]> = [];
   const finish = (v: boolean): void => {
     if (done) return;
     done = true;
     if (timer !== undefined) clearTimeout(timer);
-    session.off(method, onEvent);
+    for (const [method, h] of handlers) session.off(method, h);
     resolveFn(v);
   };
-  const onEvent = (): void => finish(true);
-  session.on(method, onEvent);
+  for (const l of listens) {
+    const h = (p: any): void => {
+      if (!l.match || l.match(p)) finish(true);
+    };
+    handlers.push([l.method, h]);
+    session.on(l.method, h);
+  }
   timer = setTimeout(() => finish(false), timeoutMs);
   return { promise, cancel: () => finish(false) };
 }
+
+/** Resolves after ms (unref'd, so it never keeps the process alive). */
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref?.();
+  });
+}
+
+/** Runs `p`, giving up with rejection after ms. */
+function withDeadline<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+/**
+ * Page-side scroll. Runs with behavior 'instant' so the page's own CSS scroll-behavior (smooth on many
+ * sites) cannot make the scroll finish later or land somewhere else.
+ */
+const SCROLL_FN = `function (o) {
+  const scrollable = (el, axis) => {
+    const s = getComputedStyle(el);
+    if (axis === 'y') return /(auto|scroll|overlay)/.test(s.overflowY) && el.scrollHeight > el.clientHeight;
+    return /(auto|scroll|overlay)/.test(s.overflowX) && el.scrollWidth > el.clientWidth;
+  };
+  const root = (el) => el === document.documentElement || el === document.body;
+  let el = o.x == null ? null : document.elementFromPoint(o.x, o.y);
+  while (el && !root(el)) {
+    if ((o.dy !== 0 && scrollable(el, 'y')) || (o.dx !== 0 && scrollable(el, 'x'))) break;
+    el = el.parentElement;
+  }
+  const opts = { left: o.dx, top: o.dy, behavior: 'instant' };
+  if (el && !root(el)) el.scrollBy(opts);
+  else window.scrollBy(opts);
+  return true;
+}`;
+
+/** Injected while an evaluate or scroll runs, so script-driven scrolls are instant (see instantScroll). */
+const INSTANT_STYLE_ID = '__samen_instant_scroll';
+/*
+ * Note: do not read getComputedStyle() before adding this. Reading the page's computed scroll-behavior first
+ * made the next scrollTo(0, 0) take ~400 ms again, because the scroll promise waited for the smooth animation.
+ * The selector is html/body only, which keeps the style recalculation cheap on large pages.
+ */
+const INSTANT_SCROLL_ON = `(() => {
+  const root = document.documentElement;
+  if (!root || document.getElementById('${INSTANT_STYLE_ID}')) return false;
+  const style = document.createElement('style');
+  style.id = '${INSTANT_STYLE_ID}';
+  style.textContent = 'html,body{scroll-behavior:auto !important}';
+  (document.head || root).appendChild(style);
+  return true;
+})()`;
+const INSTANT_SCROLL_OFF = `document.getElementById('${INSTANT_STYLE_ID}')?.remove()`;
 
 /**
  * One boxed Chrome instance with one or more tabs. All control goes through @samen/cdp.
@@ -244,6 +324,13 @@ export class Box extends EventEmitter {
   #stillBusy = false;
   #primeTimer: ReturnType<typeof setTimeout> | null = null;
   #closed = false;
+  /** Why the box closed ('closed by client', 'chrome exited (...)', 'target crashed', ...). */
+  #closeReason: string | null = null;
+  #closeDetail = '';
+  #teardown: Promise<void> | null = null;
+  /** Resolves when the Chrome process exits; #exitInfo is set at the same time. */
+  #exited: Promise<void> | null = null;
+  #exitInfo: { code: number | null; signal: string | null } | null = null;
   readonly #settings: Settings;
   readonly #vault: CredentialVault;
   readonly #userDataDir: string;
@@ -303,6 +390,12 @@ export class Box extends EventEmitter {
     this.#chrome = chrome;
     const conn = chrome.connection;
     this.#conn = conn;
+    this.#exited = new Promise<void>((resolve) => {
+      chrome.process.once('exit', (code, signal) => {
+        this.#exitInfo = { code, signal };
+        resolve();
+      });
+    });
     try {
       const first = await getFirstPageTarget(conn);
       this.#known.add(first.targetId);
@@ -322,27 +415,61 @@ export class Box extends EventEmitter {
     }
   }
 
-  /** Chrome went away without close() being called (crash or user quit). */
+  /**
+   * The CDP pipe went away without close() being called. Give the process a moment to report its exit so
+   * the reason can say how Chrome ended; if it is still running the pipe was lost on its own ('detached').
+   */
   #onChromeGone(): void {
     if (this.#closed) return;
-    this.#closed = true;
-    this.#viewers = 0;
-    this.#status = 'closed';
-    this.#scTab = null;
-    this.emit('closed', this.info());
+    const decide = (): void => {
+      if (this.#closed) return;
+      const tail = this.#chrome?.stderrText() ?? '';
+      const lines = tail.split(/\r?\n/).filter((l) => l.trim()).slice(-3).join(' | ');
+      if (this.#exitInfo) {
+        const { code, signal } = this.#exitInfo;
+        this.#markClosed(`chrome exited (code ${code}, signal ${signal})`, lines ? `stderr: ${lines}` : '');
+      } else {
+        this.#markClosed('detached (CDP pipe lost while Chrome was still running)', lines ? `stderr: ${lines}` : '');
+      }
+    };
+    if (this.#exitInfo) decide();
+    else void Promise.race([this.#exited ?? delay(0), delay(500)]).then(decide);
   }
 
-  async close(): Promise<void> {
+  /** Close the box. `reason` is recorded and reported in box:closed and in the box's errors. */
+  close(reason = 'closed by client'): Promise<void> {
+    if (!this.#closed) this.#markClosed(reason);
+    return this.#teardown ?? Promise.resolve();
+  }
+
+  /**
+   * Single place where a box stops being usable. Stops screencast and any action from here on fails with
+   * the reason. Chrome is shut down, and 'closed' is emitted only after that, so temp profile dirs are not
+   * deleted while Chrome still holds them.
+   */
+  #markClosed(reason: string, detail = ''): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#viewers = 0;
+    this.#closeReason = reason;
+    this.#closeDetail = detail;
     this.#stopScreencast();
+    this.#viewers = 0;
+    this.#scTab = null;
     this.#status = 'closed';
-    try {
-      await this.#chrome?.close();
-    } finally {
-      this.emit('closed', this.info());
-    }
+    this.#teardown = (async () => {
+      try {
+        await this.#chrome?.close();
+      } catch {
+        // already gone
+      } finally {
+        this.emit('closed', { ...this.info(), reason, detail });
+      }
+    })();
+  }
+
+  /** Surface a diagnostic line (crashes, recoveries) to the manager, which writes it to daemon.log. */
+  #diag(message: string): void {
+    this.emit('diag', message);
   }
 
   // ---------------------------------------------------------------- tabs
@@ -358,12 +485,37 @@ export class Box extends EventEmitter {
       mainFrameId: null,
       loading: false,
       loadWaiters: new Set(),
+      crashes: 0,
+    };
+    /**
+     * A main-frame load is over on any of these. loadEventFired covers normal loads. frameStoppedLoading
+     * covers every other end: same-document (hash, pushState) navigations and back/forward cache restores,
+     * which never fire loadEventFired.
+     */
+    const loadDone = (): void => {
+      tab.loading = false;
+      const waiters = [...tab.loadWaiters];
+      tab.loadWaiters.clear();
+      for (const w of waiters) w();
     };
     session.on('Page.frameStartedLoading', (p: any) => {
       if (p.frameId === tab.mainFrameId) {
         tab.loading = true;
         this.#bump();
       }
+    });
+    session.on('Page.frameStoppedLoading', (p: any) => {
+      if (p.frameId !== tab.mainFrameId) return;
+      loadDone();
+      this.#resumeScreencast(tab);
+    });
+    session.on('Page.navigatedWithinDocument', (p: any) => {
+      if (p.frameId !== tab.mainFrameId) return;
+      tab.url = p.url;
+      this.#bump();
+      loadDone();
+      this.#emitUpdated();
+      this.#resumeScreencast(tab);
     });
     session.on('Page.frameRequestedNavigation', (p: any) => {
       if (p.frameId === tab.mainFrameId) this.#bump();
@@ -375,17 +527,13 @@ export class Box extends EventEmitter {
       tab.url = f.url;
       this.#emitUpdated();
     });
-    session.on('Page.loadEventFired', () => {
-      tab.loading = false;
-      const waiters = [...tab.loadWaiters];
-      tab.loadWaiters.clear();
-      for (const w of waiters) w();
-      this.#resumeScreencast(tab);
-    });
+    session.on('Page.loadEventFired', () => loadDone());
     session.on('Page.javascriptDialogOpening', () => {
       session.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
     });
     session.on('Page.screencastFrame', (p: any) => this.#onScreencastFrame(tab, p));
+    // Renderer crash on this tab (the browser is alive). Recovered in #onTabCrashed.
+    session.on('Inspector.targetCrashed', () => void this.#onTabCrashed(tab));
 
     const [, , , , tree, state] = await Promise.all([
       session.send('Page.enable'),
@@ -400,6 +548,7 @@ export class Box extends EventEmitter {
       // Exact 1280x800 CSS viewport at scale 1, so screenshots and stills are not sized by the window chrome.
       session.send('Emulation.setDeviceMetricsOverride', { ...VIEWPORT, deviceScaleFactor: 1, mobile: false }),
     ]);
+    session.send('Inspector.enable').catch(() => {});
     tab.mainFrameId = (tree as any).frameTree.frame.id;
     const st = (state as any).result.value;
     tab.url = st.href;
@@ -468,6 +617,46 @@ export class Box extends EventEmitter {
     return this.#active;
   }
 
+  /**
+   * A renderer crashed while the browser process is alive (Inspector.targetCrashed). Recover in place: reload
+   * the tab (for up to two crashes), then replace it with a fresh about:blank tab. The box is closed
+   * ('target crashed') only when both fail.
+   */
+  async #onTabCrashed(tab: Tab): Promise<void> {
+    if (this.#closed || !this.#tabs.includes(tab)) return;
+    tab.crashes += 1;
+    this.#diag(`renderer crashed on tab ${tab.targetId} (${tab.url}), crash #${tab.crashes}; recovering`);
+    if (this.#scTab === tab) this.#stopScreencast();
+    // Anything waiting on this tab's load would otherwise sit until its timeout.
+    tab.loading = false;
+    const waiters = [...tab.loadWaiters];
+    tab.loadWaiters.clear();
+    for (const w of waiters) w();
+    this.#bump();
+
+    if (tab.crashes <= 2) {
+      try {
+        await withDeadline(tab.session.send('Page.reload'), 5_000, 'reload after crash');
+        this.#diag(`reloaded tab ${tab.targetId} after crash`);
+        return;
+      } catch (err) {
+        this.#diag(`reload after crash failed: ${errorText(err)}`);
+      }
+    }
+    try {
+      const conn = this.#conn as CDPConnection;
+      const created = await withDeadline(
+        conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' }),
+        5_000,
+        'createTarget after crash',
+      );
+      await conn.send('Target.closeTarget', { targetId: tab.targetId }).catch(() => {});
+      this.#diag(`replaced crashed tab ${tab.targetId} with ${created.targetId}`);
+    } catch (err) {
+      this.#markClosed('target crashed', `recovery failed: ${errorText(err)}`);
+    }
+  }
+
   // ---------------------------------------------------------------- activity and settling
 
   #bump(): void {
@@ -516,6 +705,9 @@ export class Box extends EventEmitter {
     const tabs = new Set<Tab>();
     if (mark.tab) tabs.add(mark.tab);
     for (const t of this.#tabs.slice(mark.tabCount)) tabs.add(t);
+    // The first bump can be a navigation being requested, before its load has started. Give it one more
+    // window to start, so the load is awaited instead of returning while the page is still on the old URL.
+    if (mark.tab && !mark.tab.loading) await this.#waitActivity(this.#activity, NAV_WINDOW_MS);
     await Promise.all([...tabs].map((t) => this.#waitLoad(t, LOAD_TIMEOUT_MS)));
   }
 
@@ -691,7 +883,7 @@ export class Box extends EventEmitter {
 
   /** Dispatch by action name, time it, log it, and append a snapshot when args.snapshot === true. */
   async run(name: string, args: Record<string, any> = {}): Promise<any> {
-    if (this.#closed) throw new Error('Box is closed');
+    if (this.#closed) throw new Error(`Box is closed (${this.#closeReason ?? 'unknown reason'})`);
     const a = args ?? {};
     this.#setStatus('busy');
     const t0 = performance.now();
@@ -773,27 +965,45 @@ export class Box extends EventEmitter {
     const waitUntil = a.waitUntil ?? 'load';
     const timeoutMs = a.timeoutMs ?? 15_000;
     const tab = this.#requireTab();
-    const event = waitUntil === 'domcontentloaded' ? 'Page.domContentEventFired' : 'Page.loadEventFired';
-    const waiter = waitUntil === 'none' ? null : waitSession(tab.session, event, timeoutMs);
+    if (waitUntil === 'none') {
+      const res: any = await tab.session.send('Page.navigate', { url });
+      if (res.errorText) throw new Error(`Navigation to ${url} failed: ${res.errorText}`);
+      return { url: tab.url || url, title: tab.title };
+    }
+    // Registered before the navigation starts so no event can be missed. A hash-only or pushState change
+    // ends with navigatedWithinDocument (no loader id, no load event).
+    const waiter = waitAny(
+      tab.session,
+      [
+        {
+          method: waitUntil === 'domcontentloaded' ? 'Page.domContentEventFired' : 'Page.loadEventFired',
+        },
+        { method: 'Page.frameStoppedLoading', match: (p) => p.frameId === tab.mainFrameId },
+        { method: 'Page.navigatedWithinDocument', match: (p) => p.frameId === tab.mainFrameId },
+      ],
+      timeoutMs,
+    );
     let res: any;
     try {
       res = await tab.session.send('Page.navigate', { url });
     } catch (err) {
-      waiter?.cancel();
+      waiter.cancel();
       throw err;
     }
     if (res.errorText) {
-      waiter?.cancel();
+      waiter.cancel();
       throw new Error(`Navigation to ${url} failed: ${res.errorText}`);
-    }
-    // No loaderId means a same-document (fragment or history) navigation: no load event will come.
-    if (!waiter || !res.loaderId) {
-      waiter?.cancel();
-      return { url: tab.url || url, title: tab.title };
     }
     const ok = await waiter.promise;
     if (!ok) return { url: tab.url, title: tab.title, timedOut: true };
     return { url: tab.url, title: tab.title };
+  }
+
+  /** Current history entry's URL and title, read from Chrome (authoritative; events can arrive out of order). */
+  async #currentEntry(tab: Tab): Promise<{ url: string; title: string }> {
+    const h: any = await tab.session.send('Page.getNavigationHistory');
+    const cur = h.entries[h.currentIndex];
+    return cur ? { url: cur.url, title: cur.title } : { url: tab.url, title: tab.title };
   }
 
   async snapshot(a: { maxChars?: number } = {}): Promise<string> {
@@ -870,18 +1080,25 @@ export class Box extends EventEmitter {
   async scroll(a: TargetArgs & { direction?: 'up' | 'down' | 'left' | 'right'; amount?: number }): Promise<{ scrolled: true }> {
     const dir = a.direction ?? 'down';
     const amount = a.amount ?? 600;
-    let x: number;
-    let y: number;
+    // Scrolls the scroller under the target point (or the viewport centre) by an instant scrollBy. A wheel
+    // event would start Chrome's animated wheel scroll, which lands later and not where the next action expects.
+    let x: number | null;
+    let y: number | null;
     if (a.ref !== undefined || a.selector) {
-      const p = await this.#js('point', [this.#target(a)]);
-      if (!p) throw new Error(`No element matches ${describeTarget(this.#target(a))}`);
+      const target = this.#target(a);
+      const p = await this.#js('point', [target]);
+      if (!p) throw new Error(`No element matches ${describeTarget(target)}`);
       ({ x, y } = p);
     } else {
       ({ x, y } = await this.#js('viewport'));
     }
-    const deltaX = dir === 'left' ? -amount : dir === 'right' ? amount : 0;
-    const deltaY = dir === 'up' ? -amount : dir === 'down' ? amount : 0;
-    await this.#requireTab().session.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY });
+    const dx = dir === 'left' ? -amount : dir === 'right' ? amount : 0;
+    const dy = dir === 'up' ? -amount : dir === 'down' ? amount : 0;
+    const r: any = await this.#requireTab().session.send('Runtime.evaluate', {
+      expression: `(${SCROLL_FN})(${JSON.stringify({ dx, dy, x, y })})`,
+      returnByValue: true,
+    });
+    if (r.exceptionDetails) throw new Error(exceptionMessage(r.exceptionDetails));
     return { scrolled: true };
   }
 
@@ -898,15 +1115,38 @@ export class Box extends EventEmitter {
     return { hovered: true };
   }
 
+  /**
+   * Evaluate and return the value. Why it used to be slow: on smooth-scroll pages (html { scroll-behavior:
+   * smooth }), window.scrollTo() returns a Promise that settles when the animation ends, and awaitPromise
+   * waited for it (about 400 ms). While the expression runs, smooth scrolling is switched off page-wide by a
+   * style element that is removed afterwards, so scroll calls made by the expression finish at once.
+   * Expressions that really are async are still awaited.
+   */
   async evaluate(a: { expression: string }): Promise<unknown> {
-    const r: any = await this.#requireTab().session.send('Runtime.evaluate', {
-      expression: a.expression,
-      returnByValue: true,
-      awaitPromise: true,
-      userGesture: true,
-    });
-    if (r.exceptionDetails) throw new Error(exceptionMessage(r.exceptionDetails));
-    return r.result?.value ?? null;
+    const session = this.#requireTab().session;
+    const overridden = await this.#instantScrollOn(session);
+    try {
+      const r: any = await session.send('Runtime.evaluate', {
+        expression: a.expression,
+        returnByValue: true,
+        awaitPromise: true,
+        userGesture: true,
+      });
+      if (r.exceptionDetails) throw new Error(exceptionMessage(r.exceptionDetails));
+      return r.result?.value ?? null;
+    } finally {
+      if (overridden) await this.#instantScrollOff(session);
+    }
+  }
+
+  /** Adds the instant-scroll style. Returns true when this call added it, so the caller removes it again. */
+  async #instantScrollOn(session: CDPSession): Promise<boolean> {
+    const r: any = await session.send('Runtime.evaluate', { expression: INSTANT_SCROLL_ON, returnByValue: true });
+    return r.result?.value === true;
+  }
+
+  async #instantScrollOff(session: CDPSession): Promise<void> {
+    await session.send('Runtime.evaluate', { expression: INSTANT_SCROLL_OFF, returnByValue: true }).catch(() => {});
   }
 
   async screenshot(a: { quality?: number; fullPage?: boolean } = {}): Promise<{ data: string; mime: 'image/jpeg' }> {
@@ -929,31 +1169,71 @@ export class Box extends EventEmitter {
     return { data: r.data as string, mime: 'image/jpeg' };
   }
 
-  async #history(delta: number): Promise<{ url: string; title: string }> {
+  /**
+   * Move through history. The waiter is registered before the navigation, and it ends on whichever comes first:
+   * loadEventFired, frameStoppedLoading (also sent for a back/forward cache restore, which has no load event),
+   * navigatedWithinDocument (same-document entries), or frameNavigated with type BackForwardCacheRestore.
+   * At either end of history nothing happens and the result has noop: true.
+   */
+  async #history(delta: number): Promise<{ url: string; title: string; noop?: true; timedOut?: true }> {
     const tab = this.#requireTab();
     const h: any = await tab.session.send('Page.getNavigationHistory');
     const entry = h.entries[h.currentIndex + delta];
-    if (!entry) throw new Error(delta < 0 ? 'No previous page in history' : 'No next page in history');
-    const mark = this.#mark();
-    await tab.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
-    await this.#settle(mark);
-    return { url: tab.url, title: tab.title };
+    if (!entry) {
+      const cur = h.entries[h.currentIndex];
+      return { url: cur?.url ?? tab.url, title: cur?.title ?? tab.title, noop: true };
+    }
+    const waiter = waitAny(
+      tab.session,
+      [
+        { method: 'Page.loadEventFired' },
+        { method: 'Page.frameStoppedLoading', match: (p) => p.frameId === tab.mainFrameId },
+        { method: 'Page.navigatedWithinDocument', match: (p) => p.frameId === tab.mainFrameId },
+        {
+          method: 'Page.frameNavigated',
+          match: (p) => p.frame?.id === tab.mainFrameId && !p.frame?.parentId && p.type === 'BackForwardCacheRestore',
+        },
+      ],
+      LOAD_TIMEOUT_MS,
+    );
+    try {
+      await tab.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+    } catch (err) {
+      waiter.cancel();
+      throw err;
+    }
+    const ok = await waiter.promise;
+    const cur = await this.#currentEntry(tab);
+    return ok ? cur : { ...cur, timedOut: true };
   }
 
-  back(): Promise<{ url: string; title: string }> {
+  back(): Promise<{ url: string; title: string; noop?: true; timedOut?: true }> {
     return this.#history(-1);
   }
 
-  forward(): Promise<{ url: string; title: string }> {
+  forward(): Promise<{ url: string; title: string; noop?: true; timedOut?: true }> {
     return this.#history(1);
   }
 
-  async reload(): Promise<{ url: string; title: string }> {
+  async reload(): Promise<{ url: string; title: string; timedOut?: true }> {
     const tab = this.#requireTab();
-    const mark = this.#mark();
-    await tab.session.send('Page.reload');
-    await this.#settle(mark);
-    return { url: tab.url, title: tab.title };
+    const waiter = waitAny(
+      tab.session,
+      [
+        { method: 'Page.loadEventFired' },
+        { method: 'Page.frameStoppedLoading', match: (p) => p.frameId === tab.mainFrameId },
+      ],
+      LOAD_TIMEOUT_MS,
+    );
+    try {
+      await tab.session.send('Page.reload');
+    } catch (err) {
+      waiter.cancel();
+      throw err;
+    }
+    const ok = await waiter.promise;
+    const cur = await this.#currentEntry(tab);
+    return ok ? cur : { ...cur, timedOut: true };
   }
 
   async waitFor(a: { text?: string; selector?: string; timeoutMs?: number }): Promise<{ found: true; url: string }> {

@@ -278,7 +278,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
       if (parts.length === 2 && id && method === 'GET') return ok(manager.get(id));
       if (parts.length === 3 && id && sub === 'logs' && method === 'GET') return ok({ logs: manager.logs(id) });
       if (parts.length === 2 && id && method === 'DELETE') {
-        await manager.close(id);
+        await manager.close(id, 'closed by client (DELETE /boxes/:id)');
         return ok({ ok: true });
       }
       if (parts.length === 3 && id && sub === 'action' && method === 'POST') {
