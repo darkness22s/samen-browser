@@ -6,7 +6,10 @@ export * from './shared';
 declare global {
   interface Window {
     samen?: SamenApi;
-    __samenDebug?: { open(view: 'settings' | 'settings-bottom' | 'focus' | 'empty'): void };
+    __samenDebug?: {
+      open(view: 'settings' | 'settings-bottom' | 'focus' | 'hover' | 'empty'): void;
+      hover(index: number | null): void;
+    };
   }
 }
 
@@ -50,6 +53,9 @@ function unavailableApi(): SamenApi {
 
 const targets = new Map<string, Set<HTMLImageElement>>();
 const owners = new Map<string, Set<string>>();
+// Latest frame per box. The daemon sends a still only when a box's first viewer subscribes and
+// otherwise only when the page repaints, so a view opened later would stay blank on a static page.
+const lastFrame = new Map<string, string>();
 let frameApi: SamenApi | null = null;
 
 export function bindFrameApi(api: SamenApi): void {
@@ -63,6 +69,8 @@ export function attachFrameTarget(boxId: string, img: HTMLImageElement): () => v
     targets.set(boxId, set);
   }
   set.add(img);
+  const last = lastFrame.get(boxId);
+  if (last) img.src = `data:image/jpeg;base64,${last}`;
   return () => {
     const s = targets.get(boxId);
     if (!s) return;
@@ -72,9 +80,15 @@ export function attachFrameTarget(boxId: string, img: HTMLImageElement): () => v
 }
 
 export function deliverFrame(boxId: string, data: string): void {
+  lastFrame.set(boxId, data);
   const set = targets.get(boxId);
   if (!set) return;
   for (const img of set) img.src = `data:image/jpeg;base64,${data}`;
+}
+
+/** Drop the cached frame of a closed box. */
+export function forgetFrame(boxId: string): void {
+  lastFrame.delete(boxId);
 }
 
 export function retainFrames(boxId: string, owner: string): () => void {

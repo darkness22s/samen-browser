@@ -5,7 +5,7 @@ import type * as Core from '@samen/core';
 import type { Box, CredentialInput, CredentialRedacted, ProfileInfo, SamenEvent, Settings } from './renderer/shared';
 
 // Capture mode for review: SAMEN_CAPTURE=<file.png> writes a screenshot after the page
-// has loaded and quits. SAMEN_CAPTURE_VIEW=settings|settings-bottom|focus|empty opens a view first.
+// has loaded and quits. SAMEN_CAPTURE_VIEW=settings|settings-bottom|focus|hover|empty opens a view first.
 const captureFile = process.env.SAMEN_CAPTURE;
 const captureView = process.env.SAMEN_CAPTURE_VIEW;
 const captureTheme = process.env.SAMEN_CAPTURE_THEME;
@@ -180,7 +180,7 @@ function createWindow(): void {
     minWidth: 760,
     minHeight: 560,
     title: 'Samen',
-    backgroundColor: dark ? '#0e1211' : '#cfcec6',
+    backgroundColor: dark ? '#0b0b0c' : '#f7f7f8',
     show: false,
     autoHideMenuBar: true,
     webPreferences: {

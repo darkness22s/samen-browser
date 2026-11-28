@@ -74,6 +74,9 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromePro
     '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows',
     '--disable-background-timer-throttling',
+    // Software compositing. With the GPU compositor, Page.captureScreenshot (fromSurface:true) on a page
+    // that is not animating waits ~1 s for a frame that never comes; software compositing answers in ~30-60 ms.
+    '--disable-gpu-compositing',
     '--mute-audio',
     '--password-store=basic',
     ...(headless ? ['--headless=new'] : []),

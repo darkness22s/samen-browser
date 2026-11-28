@@ -105,6 +105,8 @@ const SNAPSHOT_ACTIONS = new Set(['navigate', 'click', 'type', 'press', 'login']
 const BUTTON_MASK: Record<string, number> = { left: 1, right: 2, middle: 4 };
 /** Longest live screencast frames wait for the first still after a screencast start. */
 const PRIME_MAX_WAIT_MS = 1500;
+/** Exact CSS viewport of every page (the launch window is larger by the scrollbar and chrome). */
+const VIEWPORT = { width: 1280, height: 800 } as const;
 
 const NAMED_KEYS: Record<string, { key: string; code: string; keyCode: number; text?: string }> = {
   enter: { key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
@@ -295,8 +297,8 @@ export class Box extends EventEmitter {
     const chrome = await launchChrome({
       userDataDir: this.#userDataDir,
       headless: this.#settings.headless,
-      width: 1280,
-      height: 800,
+      width: VIEWPORT.width,
+      height: VIEWPORT.height,
     });
     this.#chrome = chrome;
     const conn = chrome.connection;
@@ -395,6 +397,8 @@ export class Box extends EventEmitter {
         expression: '({ rs: document.readyState, href: location.href, title: document.title })',
         returnByValue: true,
       }),
+      // Exact 1280x800 CSS viewport at scale 1, so screenshots and stills are not sized by the window chrome.
+      session.send('Emulation.setDeviceMetricsOverride', { ...VIEWPORT, deviceScaleFactor: 1, mobile: false }),
     ]);
     tab.mainFrameId = (tree as any).frameTree.frame.id;
     const st = (state as any).result.value;
@@ -917,6 +921,8 @@ export class Box extends EventEmitter {
     const r: any = await session.send('Page.captureScreenshot', {
       format: 'jpeg',
       quality: a.quality ?? 70,
+      // fromSurface:false is ~200 ms but returns all black on static pages; keep it true.
+      fromSurface: true,
       captureBeyondViewport: fullPage,
       ...(clip ? { clip } : {}),
     });

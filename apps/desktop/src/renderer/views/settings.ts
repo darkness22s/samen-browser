@@ -444,12 +444,9 @@ export class SettingsSheet {
         s.headless,
         () => void this.setSetting({ headless: !s.headless })),
       maxInput.wrap,
-      h('div', { class: 'status-row' },
-        h('span', { class: 'dot', 'data-status': d.connected ? 'idle' : 'error', 'aria-hidden': 'true' }),
-        h('span', null, d.connected
-          ? `Connected to the daemon on port ${d.port ?? '?'}.`
-          : 'Not connected to the daemon. Showing demo data.'),
-      ),
+      h('p', { class: 'status-line' }, d.connected
+        ? `Daemon running on port ${d.port ?? '?'}.`
+        : 'Daemon not running.'),
       h('div', { class: 'sub-sec' },
         h('h4', { class: 'sub-title' }, 'Connect an agent'),
         h('p', { class: 'sec-desc' }, 'Add this to your MCP client config. Restart the client to pick it up.'),

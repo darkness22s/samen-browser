@@ -1,4 +1,4 @@
-import { type Box, type DaemonInfo, type McpConfig, bindFrameApi, deliverFrame, resolveApi } from './api';
+import { type Box, type DaemonInfo, type McpConfig, bindFrameApi, deliverFrame, forgetFrame, resolveApi } from './api';
 import { GridView } from './views/grid';
 import { FocusView, type LogEntry } from './views/focus';
 import { SettingsSheet } from './views/settings';
@@ -24,11 +24,7 @@ async function boot(): Promise<void> {
     /* keep the placeholder */
   }
 
-  const countEl = byId('count');
-  const connEl = byId('conn');
-  const connText = byId('conn-text');
   const noticeEl = byId('notice');
-  const offlineEl = byId('offline');
   const viewRoot = byId('view');
   const sheetRoot = byId('sheet-root');
 
@@ -51,18 +47,7 @@ async function boot(): Promise<void> {
   };
 
   function paint(): void {
-    const list = [...boxes.values()].sort((a, b) => a.createdAt - b.createdAt);
-    const busy = list.filter(b => b.status === 'busy').length;
-    countEl.textContent = list.length === 0
-      ? 'No boxes'
-      : `${list.length} ${list.length === 1 ? 'box' : 'boxes'}${busy ? ` · ${busy} busy` : ''}`;
-
-    connEl.dataset.state = daemon.connected ? 'live' : 'offline';
-    offlineEl.hidden = mock || daemon.connected;
-    connText.textContent = daemon.connected
-      ? `Live · port ${daemon.port ?? '?'}`
-      : mock ? 'Demo data' : 'Daemon offline';
-
+    grid.setEmpty(daemon.connected || mock ? 'No boxes running' : 'Samen is not running');
     if (route !== null) {
       const b = boxes.get(route);
       if (!b) {
@@ -71,7 +56,7 @@ async function boot(): Promise<void> {
       }
       focus.update(b);
     } else {
-      grid.update(list);
+      grid.update([...boxes.values()].sort((a, b) => a.createdAt - b.createdAt));
     }
   }
 
@@ -80,6 +65,7 @@ async function boot(): Promise<void> {
     if (!b) return;
     route = id;
     grid.el.hidden = true;
+    document.body.classList.add('is-focus');
     focus.show(b);
     schedule();
     // The daemon keeps the last 200 actions per box; live events that arrive meanwhile are merged in.
@@ -91,6 +77,7 @@ async function boot(): Promise<void> {
   function showGrid(): void {
     route = null;
     focus.hide();
+    document.body.classList.remove('is-focus');
     grid.el.hidden = false;
     schedule();
   }
@@ -116,13 +103,11 @@ async function boot(): Promise<void> {
   const grid = new GridView({
     open: openBox,
     close: id => void closeBox(id),
-    create: () => void createBox(),
-  }, mcp);
+  });
 
   const focus = new FocusView({
     back: showGrid,
     close: id => void closeBox(id),
-    act: (id, action, args) => api.action(id, action, args),
   });
 
   viewRoot.append(grid.el, focus.el);
@@ -142,6 +127,7 @@ async function boot(): Promise<void> {
         break;
       case 'box:closed':
         boxes.delete(e.boxId);
+        forgetFrame(e.boxId);
         if (route === e.boxId) showGrid();
         break;
       case 'box:log': {
@@ -162,7 +148,6 @@ async function boot(): Promise<void> {
   try {
     for (const b of await api.listBoxes()) boxes.set(b.id, b);
   } catch (err) {
-    // The offline banner already explains a missing daemon; anything else is reported.
     if (!mock && daemon.connected) notify(err instanceof Error ? err.message : 'Could not load boxes.');
   }
   try {
@@ -199,9 +184,17 @@ async function boot(): Promise<void> {
         });
         return;
       }
+      if (view === 'hover') {
+        window.__samenDebug?.hover(0);
+        return;
+      }
       const list = [...boxes.values()].sort((a, b) => a.createdAt - b.createdAt);
       const target = list.find(b => b.status === 'busy') ?? list[0];
       if (target) openBox(target.id);
+    },
+    hover(index) {
+      if (route !== null) showGrid();
+      grid.forceHover(index);
     },
   };
 }
