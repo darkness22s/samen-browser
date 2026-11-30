@@ -3,12 +3,14 @@ name: evals
 # Browser benchmarks run here, not on a developer machine. Each round runs in its own job (one library job and one
 # MCP job per round, in parallel), because one round takes about 22 minutes and the job limit is 60. A final job merges
 # the rounds into evals/results/latest.md, competitors-mcp.json and competitors.md.
+# Round results move between jobs through actions/cache, because artifact storage on this account is full.
+# Artifact uploads are still attempted, best effort.
 # Manual runs take the inputs below. Pushes that touch packages/** or evals/** run a lighter pass (2 rounds).
 on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: 'Rounds (one job per round; results pooled)'
+        description: 'Rounds, 1 to 5 (one job per round; results pooled)'
         type: string
         default: '3'
         required: true
@@ -50,7 +52,7 @@ jobs:
         run: |
           case "$IN_ROUNDS" in ''|*[!0-9]*) echo "rounds must be a whole number"; exit 1;; esac
           case "$IN_RUNS" in ''|*[!0-9]*) echo "runs must be a whole number"; exit 1;; esac
-          [ "$IN_ROUNDS" -ge 1 ] || { echo "rounds must be at least 1"; exit 1; }
+          [ "$IN_ROUNDS" -ge 1 ] && [ "$IN_ROUNDS" -le 5 ] || { echo "rounds must be between 1 and 5"; exit 1; }
           echo "rounds=[$(seq -s, 1 "$IN_ROUNDS")]" >> "$GITHUB_OUTPUT"
           echo "runs=$IN_RUNS" >> "$GITHUB_OUTPUT"
           echo "tracks=$IN_TRACKS" >> "$GITHUB_OUTPUT"
@@ -121,12 +123,28 @@ jobs:
           ROUND: ${{ matrix.round }}
         run: node evals/run.mjs --round "$ROUND" --runs "$RUNS"
 
-      - name: Upload round results
+      - name: Stage round results for the report job
         if: always()
+        shell: bash
+        run: |
+          mkdir -p "evals/results/cache/library-${{ matrix.round }}"
+          cp evals/results/*.json "evals/results/cache/library-${{ matrix.round }}/" 2>/dev/null || true
+          ls -la "evals/results/cache/library-${{ matrix.round }}"
+
+      - name: Save round results to cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: evals/results/cache/library-${{ matrix.round }}
+          key: evals-library-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.round }}
+
+      - name: Upload round results (best effort)
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: evals-library-round-${{ matrix.round }}
-          path: evals/results/
+          path: evals/results/cache/library-${{ matrix.round }}
           if-no-files-found: warn
           retention-days: 30
 
@@ -195,12 +213,28 @@ jobs:
           ROUND: ${{ matrix.round }}
         run: node evals/mcp-track.mjs --round "$ROUND" --runs "$RUNS"
 
-      - name: Upload round results
+      - name: Stage round results for the report job
         if: always()
+        shell: bash
+        run: |
+          mkdir -p "evals/results/cache/mcp-${{ matrix.round }}"
+          cp evals/results/competitors-mcp-*.json "evals/results/cache/mcp-${{ matrix.round }}/" 2>/dev/null || true
+          ls -la "evals/results/cache/mcp-${{ matrix.round }}"
+
+      - name: Save round results to cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: evals/results/cache/mcp-${{ matrix.round }}
+          key: evals-mcp-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.round }}
+
+      - name: Upload round results (best effort)
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: evals-mcp-round-${{ matrix.round }}
-          path: evals/results/
+          path: evals/results/cache/mcp-${{ matrix.round }}
           if-no-files-found: warn
           retention-days: 30
 
@@ -212,20 +246,56 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download round results
-        uses: actions/download-artifact@v4
-        continue-on-error: true
+      # Restore every round this run could have produced (up to 5). A round that never ran is a cache miss, not an error.
+      - uses: actions/cache/restore@v4
         with:
-          pattern: evals-*
-          path: evals/results/ci
+          path: evals/results/cache/library-1
+          key: evals-library-${{ github.run_id }}-${{ github.run_attempt }}-1
+      - uses: actions/cache/restore@v4
+        with:
+          path: evals/results/cache/library-2
+          key: evals-library-${{ github.run_id }}-${{ github.run_attempt }}-2
+      - uses: actions/cache/restore@v4
+        with:
+          path: evals/results/cache/library-3
+          key: evals-library-${{ github.run_id }}-${{ github.run_attempt }}-3
+      - uses: actions/cache/restore@v4
+        with:
+          path: evals/results/cache/library-4
+          key: evals-library-${{ github.run_id }}-${{ github.run_attempt }}-4
+      - uses: actions/cache/restore@v4
+        with:
+          path: evals/results/cache/library-5
+          key: evals-library-${{ github.run_id }}-${{ github.run_attempt }}-5
+      - uses: actions/cache/restore@v4
+        with:
+          path: evals/results/cache/mcp-1
+          key: evals-mcp-${{ github.run_id }}-${{ github.run_attempt }}-1
+      - uses: actions/cache/restore@v4
+        with:
+          path: evals/results/cache/mcp-2
+          key: evals-mcp-${{ github.run_id }}-${{ github.run_attempt }}-2
+      - uses: actions/cache/restore@v4
+        with:
+          path: evals/results/cache/mcp-3
+          key: evals-mcp-${{ github.run_id }}-${{ github.run_attempt }}-3
+      - uses: actions/cache/restore@v4
+        with:
+          path: evals/results/cache/mcp-4
+          key: evals-mcp-${{ github.run_id }}-${{ github.run_attempt }}-4
+      - uses: actions/cache/restore@v4
+        with:
+          path: evals/results/cache/mcp-5
+          key: evals-mcp-${{ github.run_id }}-${{ github.run_attempt }}-5
 
       - name: Merge rounds and build the competitors report
         shell: bash
         run: |
-          node evals/merge-results.mjs evals/results/ci
+          ls -R evals/results/cache || true
+          node evals/merge-results.mjs evals/results/cache
           node evals/build-competitors.mjs
 
-      - name: Job summary
+      - name: Job summary and printed report
         if: always()
         shell: bash
         run: |
@@ -237,10 +307,11 @@ jobs:
             if [ -f evals/results/competitors.md ]; then cat evals/results/competitors.md; else echo "No competitors report was written."; fi
             echo ""
             if [ -f evals/results/latest.md ]; then cat evals/results/latest.md; fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload merged report
+      - name: Upload merged report (best effort)
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: evals-report-${{ github.run_id }}

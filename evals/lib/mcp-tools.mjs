@@ -2,7 +2,7 @@
 // first (open + first page), nav, snap, click, type, shot, wait, eval (untimed check), close.
 // Every timed op returns a call record: { ms, chars, tokensApprox, imageChars, isError, text }. Refs come from the
 // latest snapshot text, as an agent reads them. Each adapter uses that tool's own tool names and defaults.
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
@@ -73,20 +73,32 @@ export const samen = {
 };
 
 // ---------------------------------------------------------------- Playwright MCP (@playwright/mcp)
+/** Playwright MCP writes the snapshot to a YAML file by default and names the file in its reply. An agent reads that file,
+ *  so the file text is part of the result it pays for, and the refs come from it. */
+function withSnapshotFile(r, cwd) {
+  const m = /([^\s()\[\]"'`]+\.ya?ml)/.exec(r.text ?? '');
+  if (!m) return r;
+  const p = /^([A-Za-z]:|\/)/.test(m[1]) ? m[1] : join(cwd, m[1]);
+  if (!existsSync(p)) return r;
+  const text = `${r.text}\n${readFileSync(p, 'utf8')}`;
+  return { ...r, text, chars: text.length, tokensApprox: Math.round(text.length / 4) };
+}
+
 export const playwrightMcp = {
   id: 'playwright-mcp',
   label: '@playwright/mcp',
   async open() {
+    const pwCwd = mkdtempSync(join(tmpdir(), 'cmp-pw-')); // its snapshot files land in cwd, so keep them out of the repo
     const c = await connectMcp({
       command: process.execPath,
       args: [PW_BIN, '--headless', '--isolated', '--executable-path', CHROME_FWD, '--viewport-size', '1280x800'],
-      cwd: mkdtempSync(join(tmpdir(), 'cmp-pw-')), // its snapshot files land in cwd, so keep them out of the repo
+      cwd: pwCwd,
     });
     return {
       client: c,
       first: (url) => c.call('browser_navigate', { url }).then(rec),
       nav: (url) => c.call('browser_navigate', { url }).then(rec),
-      snap: () => c.call('browser_snapshot', {}).then(rec),
+      snap: () => c.call('browser_snapshot', {}).then((r) => rec(withSnapshotFile(r, pwCwd))),
       click: (role, name, snapText) =>
         c.call('browser_click', { element: name, ref: findRef('playwright', snapText, role, name) }).then(rec),
       type: (role, name, text, snapText) =>
@@ -119,13 +131,11 @@ export const devtoolsMcp = {
       const lines = text.split('\n').filter((l) => /^\d+: /.test(l));
       return Number(lines[lines.length - 1].split(':')[0]);
     };
+    // The page is created here so every workload can navigate it. open() is timed in startup and untimed elsewhere.
+    pageId = lastPageId((await c.call('new_page', { url: 'about:blank' })).text);
     return {
       client: c,
-      first: async (url) => {
-        const r = await c.call('new_page', { url });
-        pageId = lastPageId(r.text);
-        return rec(r);
-      },
+      first: (url) => c.call('navigate_page', { pageId, type: 'url', url }).then(rec),
       nav: (url) => c.call('navigate_page', { pageId, type: 'url', url }).then(rec),
       snap: () => c.call('take_snapshot', { pageId }).then(rec),
       click: (role, name, snapText) => c.call('click', { pageId, uid: findRef('devtools', snapText, role, name) }).then(rec),
@@ -140,6 +150,14 @@ export const devtoolsMcp = {
 };
 
 // ---------------------------------------------------------------- agent-browser (CLI only, no MCP mode)
+const fileSize = (p) => {
+  try {
+    return statSync(p).size;
+  } catch {
+    return 0;
+  }
+};
+
 /** One CLI call = one process. Wall time includes process start, as an agent's shell tool sees it. */
 function ab(session, args) {
   return new Promise((resolve) => {
@@ -179,7 +197,11 @@ export const agentBrowser = {
       click: (role, name, snapText) => ab(session, ['click', `@${findRef('agentbrowser', snapText || lastSnap, role, name)}`]).then(rec),
       type: (role, name, text, snapText) =>
         ab(session, ['fill', `@${findRef('agentbrowser', snapText || lastSnap, role, name)}`, text]).then(rec),
-      shot: () => ab(session, ['screenshot', join(shotDir, `s${Date.now()}.jpg`)]).then(rec),
+      // agent-browser saves the image to a file and prints only the path, so the image size is the file's size.
+      shot: () => {
+        const p = join(shotDir, `s${Date.now()}.jpg`);
+        return ab(session, ['screenshot', p]).then((r) => rec({ ...r, imageChars: fileSize(p) }));
+      },
       wait: (text) => ab(session, ['wait', '--fn', `document.body.innerText.includes(${JSON.stringify(text)})`]).then(rec),
       eval: (expr) => ab(session, ['eval', expr]).then((r) => r.text),
       close: () => ab(session, ['close']).then(() => undefined),
@@ -203,7 +225,8 @@ export const agentBrowserMcp = {
       cwd: mkdtempSync(join(tmpdir(), 'cmp-abm-')),
     });
     const call = (name, a = {}) => c.call(name, { session, ...a });
-    const evalText = (expression) => call('agent_browser_eval', { expression }).then((r) => r.text);
+    // The eval argument is `script` (the server rejected `expression` in CI).
+    const evalText = (expression) => call('agent_browser_eval', { script: expression }).then((r) => r.text);
     return {
       client: c,
       port: null,
@@ -220,7 +243,7 @@ export const agentBrowserMcp = {
         const t0 = performance.now();
         let rr;
         for (let i = 0; i < 200; i++) {
-          rr = await call('agent_browser_eval', { expression: `document.body.innerText.includes(${JSON.stringify(text)})` });
+          rr = await call('agent_browser_eval', { script: `document.body.innerText.includes(${JSON.stringify(text)})` });
           if (/true/.test(rr.text)) break;
           await new Promise((r) => setTimeout(r, 50));
         }
