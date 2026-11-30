@@ -1,12 +1,14 @@
 name: evals
 
-# Browser benchmarks run here, not on a developer machine. Manual runs take the inputs below; pushes that touch
-# packages/** or evals/** run a lighter pass (2 rounds, 20 runs per workload).
+# Browser benchmarks run here, not on a developer machine. Each round runs in its own job (one library job and one
+# MCP job per round, in parallel), because one round takes about 22 minutes and the job limit is 60. A final job merges
+# the rounds into evals/results/latest.md, competitors-mcp.json and competitors.md.
+# Manual runs take the inputs below. Pushes that touch packages/** or evals/** run a lighter pass (2 rounds).
 on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: 'Rounds (whole suite repeated; results pooled)'
+        description: 'Rounds (one job per round; results pooled)'
         type: string
         default: '3'
         required: true
@@ -31,9 +33,38 @@ permissions:
   contents: read
 
 jobs:
-  evals:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rounds: ${{ steps.cfg.outputs.rounds }}
+      runs: ${{ steps.cfg.outputs.runs }}
+      tracks: ${{ steps.cfg.outputs.tracks }}
+    steps:
+      - id: cfg
+        shell: bash
+        env:
+          IN_ROUNDS: ${{ github.event_name == 'workflow_dispatch' && inputs.rounds || '2' }}
+          IN_RUNS: ${{ github.event_name == 'workflow_dispatch' && inputs.runs || '20' }}
+          IN_TRACKS: ${{ github.event_name == 'workflow_dispatch' && inputs.tracks || 'all' }}
+        run: |
+          case "$IN_ROUNDS" in ''|*[!0-9]*) echo "rounds must be a whole number"; exit 1;; esac
+          case "$IN_RUNS" in ''|*[!0-9]*) echo "runs must be a whole number"; exit 1;; esac
+          [ "$IN_ROUNDS" -ge 1 ] || { echo "rounds must be at least 1"; exit 1; }
+          echo "rounds=[$(seq -s, 1 "$IN_ROUNDS")]" >> "$GITHUB_OUTPUT"
+          echo "runs=$IN_RUNS" >> "$GITHUB_OUTPUT"
+          echo "tracks=$IN_TRACKS" >> "$GITHUB_OUTPUT"
+          echo "rounds=[$(seq -s, 1 "$IN_ROUNDS")] runs=$IN_RUNS tracks=$IN_TRACKS"
+
+  library:
+    needs: plan
+    if: needs.plan.outputs.tracks != 'mcp'
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        round: ${{ fromJSON(needs.plan.outputs.rounds) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -42,14 +73,6 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: package-lock.json
-
-      - name: Resolve run settings
-        id: cfg
-        shell: bash
-        run: |
-          echo "rounds=${{ github.event_name == 'workflow_dispatch' && inputs.rounds || '2' }}" >> "$GITHUB_OUTPUT"
-          echo "runs=${{ github.event_name == 'workflow_dispatch' && inputs.runs || '20' }}" >> "$GITHUB_OUTPUT"
-          echo "tracks=${{ github.event_name == 'workflow_dispatch' && inputs.tracks || 'all' }}" >> "$GITHUB_OUTPUT"
 
       - name: Install workspace dependencies
         run: npm ci
@@ -91,26 +114,116 @@ jobs:
           echo "Using Chrome: $CHROME"
           "$CHROME" --version || true
 
-      - name: Library track (Samen, Playwright, Puppeteer, raw CDP floor)
-        if: steps.cfg.outputs.tracks != 'mcp'
+      - name: Library track, round ${{ matrix.round }}
         shell: bash
         env:
-          ROUNDS: ${{ steps.cfg.outputs.rounds }}
-          RUNS: ${{ steps.cfg.outputs.runs }}
-        run: node evals/run.mjs --rounds "$ROUNDS" --runs "$RUNS"
+          RUNS: ${{ needs.plan.outputs.runs }}
+          ROUND: ${{ matrix.round }}
+        run: node evals/run.mjs --round "$ROUND" --runs "$RUNS"
 
-      - name: MCP track (Samen MCP, @playwright/mcp, chrome-devtools-mcp, agent-browser)
-        if: steps.cfg.outputs.tracks != 'library'
-        shell: bash
-        env:
-          ROUNDS: ${{ steps.cfg.outputs.rounds }}
-          RUNS: ${{ steps.cfg.outputs.runs }}
-        run: node evals/mcp-track.mjs --rounds "$ROUNDS" --runs "$RUNS"
-
-      - name: Combined competitors report
+      - name: Upload round results
         if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-library-round-${{ matrix.round }}
+          path: evals/results/
+          if-no-files-found: warn
+          retention-days: 30
+
+  mcp:
+    needs: plan
+    if: needs.plan.outputs.tracks != 'library'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        round: ${{ fromJSON(needs.plan.outputs.rounds) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Build Samen packages (desktop app skipped)
+        run: |
+          npm run build -w @samen/cdp
+          npm run build -w @samen/core
+          npm run build -w @samen/mcp
+
+      - name: Install eval dependencies
+        run: npm ci --prefix evals
+
+      - name: Find Chrome
+        id: find-chrome
+        shell: pwsh
+        run: |
+          $p = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          if (-not (Test-Path $p)) {
+            $cmd = Get-Command chrome.exe -ErrorAction SilentlyContinue
+            $p = if ($cmd) { $cmd.Source } else { '' }
+          }
+          "path=$p" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Install Chrome (fallback)
+        id: setup-chrome
+        if: steps.find-chrome.outputs.path == ''
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: Set CHROME_PATH
         shell: bash
-        run: node evals/build-competitors.mjs
+        run: |
+          CHROME="${{ steps.find-chrome.outputs.path }}"
+          if [ -z "$CHROME" ]; then CHROME="${{ steps.setup-chrome.outputs.chrome-path }}"; fi
+          if [ -z "$CHROME" ] || [ ! -f "$CHROME" ]; then echo "No Chrome found"; exit 1; fi
+          echo "CHROME_PATH=$CHROME" >> "$GITHUB_ENV"
+          echo "Using Chrome: $CHROME"
+          "$CHROME" --version || true
+
+      - name: MCP track, round ${{ matrix.round }}
+        shell: bash
+        env:
+          RUNS: ${{ needs.plan.outputs.runs }}
+          ROUND: ${{ matrix.round }}
+        run: node evals/mcp-track.mjs --round "$ROUND" --runs "$RUNS"
+
+      - name: Upload round results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-mcp-round-${{ matrix.round }}
+          path: evals/results/
+          if-no-files-found: warn
+          retention-days: 30
+
+  report:
+    needs: [plan, library, mcp]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download round results
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: evals-*
+          path: evals/results/ci
+
+      - name: Merge rounds and build the competitors report
+        shell: bash
+        run: |
+          node evals/merge-results.mjs evals/results/ci
+          node evals/build-competitors.mjs
 
       - name: Job summary
         if: always()
@@ -119,18 +232,20 @@ jobs:
           {
             echo "# Samen evals"
             echo ""
-            echo "Rounds: ${{ steps.cfg.outputs.rounds }}, runs: ${{ steps.cfg.outputs.runs }}, tracks: ${{ steps.cfg.outputs.tracks }}"
+            echo "Rounds: ${{ needs.plan.outputs.rounds }}, runs: ${{ needs.plan.outputs.runs }}, tracks: ${{ needs.plan.outputs.tracks }}"
             echo ""
-            if [ -f evals/results/competitors.md ]; then cat evals/results/competitors.md; fi
+            if [ -f evals/results/competitors.md ]; then cat evals/results/competitors.md; else echo "No competitors report was written."; fi
             echo ""
             if [ -f evals/results/latest.md ]; then cat evals/results/latest.md; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload results
+      - name: Upload merged report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: evals-results-${{ github.run_id }}
-          path: evals/results/
+          name: evals-report-${{ github.run_id }}
+          path: |
+            evals/results/*.md
+            evals/results/*.json
           if-no-files-found: warn
           retention-days: 30

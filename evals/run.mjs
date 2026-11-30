@@ -23,7 +23,9 @@ process.env.SAMEN_HOME = mkdtempSync(join(tmpdir(), 'samen-evals-home-'));
 process.env.SAMEN_CHROME_PATH = CHROME;
 
 const args = parseArgs(process.argv.slice(2));
-const ROUNDS = Math.max(1, Number(args.rounds ?? 3));
+// --round N runs only round N (used by CI, one job per round). Round parity sets the system order, so it must be kept.
+const FIRST_ROUND = Number(args.round ?? 1);
+const ROUNDS = args.round ? 1 : Math.max(1, Number(args.rounds ?? 3));
 const RUNS = Math.max(3, Number(args.runs ?? 20));
 const SCALE = RUNS / 20;
 const QUICK = !!args.quick;
@@ -92,8 +94,8 @@ console.log(`Samen evals: ${ROUNDS} round(s), ${RUNS} runs per workload${QUICK ?
 const startedAt = Date.now();
 
 try {
-  for (let round = 1; round <= ROUNDS; round++) {
-    console.log(`\n== round ${round}/${ROUNDS}`);
+  for (let round = FIRST_ROUND; round < FIRST_ROUND + ROUNDS; round++) {
+    console.log(`\n== round ${round}`);
     for (const w of workloads) {
       const systems = round % 2 === 1 ? w.systems : [...w.systems].reverse();
       for (const sys of systems) {

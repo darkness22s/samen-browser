@@ -13,7 +13,9 @@ import { freeGB, waitForMemory, headlessBaseline, cleanupAfter } from './lib/gua
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
-const ROUNDS = Math.max(1, Number(args.rounds ?? 3));
+// --round N runs only round N (used by CI, one job per round). Round parity sets the tool order, so it must be kept.
+const FIRST_ROUND = Number(args.round ?? 1);
+const ROUNDS = args.round ? 1 : Math.max(1, Number(args.rounds ?? 3));
 const MIN_FREE_GB = 3;
 const skipped = [];
 /** Returns false (and records the skip) when free RAM stays under MIN_FREE_GB for a minute. */
@@ -88,7 +90,7 @@ const startedAt = Date.now();
 note(`MCP track: ${ROUNDS} round(s), ${RUNS} runs per workload, ${STARTUPS} startups per round${QUICK ? ' (quick)' : ''}`);
 
 try {
-  for (let round = 1; round <= ROUNDS; round++) {
+  for (let round = FIRST_ROUND; round < FIRST_ROUND + ROUNDS; round++) {
     const order = round % 2 === 1 ? toolList : [...toolList].reverse();
     note(`== round ${round}`);
     for (const tool of order) {

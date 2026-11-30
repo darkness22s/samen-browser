@@ -10,6 +10,17 @@ From the repository root:
 npm install --prefix evals     # once: installs playwright-core into evals/
 npm run evals                  # 3 rounds, full run counts
 node evals/run.mjs --rounds 1  # one round, for a quicker look
+CHROME_PATH=/path/to/chrome.exe node evals/run.mjs --round 2 --runs 20   # one round only (CI does this)
+node evals/mcp-track.mjs --rounds 3 --runs 20                              # MCP track (Samen MCP, Playwright MCP, chrome-devtools-mcp, agent-browser)
+node evals/merge-results.mjs evals/results/ci && node evals/build-competitors.mjs   # merge rounds, write results/competitors.md
+
+## CI (the supported way to get numbers)
+
+Benchmarks run in GitHub Actions (`.github/workflows/evals.yml`) on `windows-latest`, not on a developer machine. Run them with **Actions, evals, Run workflow**, or let a push that touches `packages/**` or `evals/**` run a 2-round pass. Each round runs in its own job, library and MCP tracks in parallel, and a final job merges them into `results/latest.md`, `results/competitors-mcp.json` and `results/competitors.md`. Raw data is in the run's artifacts.
+
+`CHROME_PATH` must point to a Chrome binary. CI finds Chrome on the runner and falls back to `browser-actions/setup-chrome`. `--runs N` scales every per-workload count by N/20.
+
+`COMPETITORS.md` lists the tools, what each is, and which were tested and why others were skipped.
 ```
 
 Options:
