@@ -12,7 +12,7 @@ npm run build -w @samen/mcp
 ## Register with Claude Code
 
 ```sh
-claude mcp add samen -- node C:\Users\ANS\Downloads\Samen\packages\mcp\dist\index.js
+claude mcp add samen -- node /path/to/Samen/packages/mcp/dist/index.js
 ```
 
 Use the absolute path to `packages/mcp/dist/index.js` on your machine.
@@ -26,7 +26,7 @@ Add this to the client's `mcpServers` config (for Claude Desktop: `claude_deskto
   "mcpServers": {
     "samen": {
       "command": "node",
-      "args": ["C:\Users\ANS\Downloads\Samen\packages\mcp\dist\index.js"]
+      "args": ["/path/to/Samen/packages/mcp/dist/index.js"]
     }
   }
 }
