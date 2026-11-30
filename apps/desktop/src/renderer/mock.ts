@@ -5,11 +5,15 @@
 
 import type {
   ActionResult,
+  App,
+  AppPatch,
   Box,
   BoxStatus,
+  ChromeProfile,
   CredentialInput,
   CredentialRedacted,
   DaemonInfo,
+  InputArgs,
   LastAction,
   McpConfig,
   ProfileInfo,
@@ -40,6 +44,8 @@ interface MockBox {
   pageIdx: number;
   scene: Scene;
   frameTimer: number | null;
+  appId: string | null;
+  chromeProfile: string | null;
 }
 
 interface StoredCredential extends CredentialRedacted {
@@ -55,6 +61,8 @@ const SEEDS: Array<{
   ageMin: number;
   pages: Page[];
   last?: { name: string; ms: number; ok: boolean; agoSec: number };
+  /** Name of the mock app this can runs, if any. */
+  app?: string;
 }> = [
   {
     name: 'github-login',
@@ -69,6 +77,7 @@ const SEEDS: Array<{
       { url: 'https://github.localhost/settings/tokens', title: 'Personal access tokens' },
     ],
     last: { name: 'login', ms: 1840, ok: true, agoSec: 70 },
+    app: 'Inbox',
   },
   {
     name: 'pricing-scrape',
@@ -95,6 +104,7 @@ const SEEDS: Array<{
       { url: 'https://docs.localhost/api/search', title: 'Search API' },
     ],
     last: { name: 'type', ms: 212, ok: true, agoSec: 25 },
+    app: 'Ledger',
   },
   {
     name: 'checkout-test',
@@ -124,6 +134,41 @@ const SEEDS: Array<{
     last: { name: 'wait_for', ms: 640, ok: true, agoSec: 40 },
   },
 ];
+
+// Installed apps the demo starts with. Icons are generated below, so the demo needs no image files.
+const APP_SEEDS: Array<{ name: string; startUrl: string; bg: string; mark: string; persist: boolean; ageDays: number }> = [
+  { name: 'Inbox', startUrl: 'https://inbox.localhost/', bg: '#2b5a4b', mark: 'I', persist: true, ageDays: 40 },
+  { name: 'Ledger', startUrl: 'https://ledger.localhost/', bg: '#3b4660', mark: 'L', persist: false, ageDays: 21 },
+  { name: 'Pipeline', startUrl: 'https://pipeline.localhost/', bg: '#5c4a36', mark: 'P', persist: false, ageDays: 9 },
+  { name: 'Status', startUrl: 'https://status.localhost/', bg: '#44464a', mark: 'S', persist: false, ageDays: 2 },
+];
+
+/** A square icon with a letter mark, as a PNG data URL. Stands in for real app icons. */
+function makeIcon(bg: string, mark: string): string {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const g = c.getContext('2d');
+  if (!g) return '';
+  g.fillStyle = bg;
+  roundRect(g, 0, 0, 128, 128, 28);
+  g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.94)';
+  g.font = '600 66px sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(mark, 64, 70);
+  return c.toDataURL('image/png');
+}
+
+function hostLabel(url: string): string {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, '').split('.')[0] ?? 'App';
+    return host.charAt(0).toUpperCase() + host.slice(1);
+  } catch {
+    return 'App';
+  }
+}
 
 const ACTION_WEIGHTS: Array<[string, number]> = [
   ['navigate', 30],
@@ -268,13 +313,52 @@ export function createMockApi(): SamenApi {
     headless: true,
     maxBoxes: 12,
     screencast: { quality: 55, maxWidth: 800, maxHeight: 600, everyNthFrame: 2 },
+    defaultChromeProfile: null,
   };
+
+  // Demo Chrome profiles for design checks only: placeholder names and addresses, no real data.
+  const chromeProfiles: ChromeProfile[] = [
+    { dir: 'Default', name: 'Personal', email: 'you@example.com', imported: true, importedAt: Date.now() - 42 * 60_000, sizeBytes: 83 * 1048576, skipped: ['Network/Cookies'], inUse: false },
+    { dir: 'Profile 1', name: 'Work', email: 'work@example.com', imported: false, importedAt: null, sizeBytes: null, skipped: [], inUse: false },
+  ];
 
   const credentials: StoredCredential[] = [
     { id: 'cr_gh1', site: 'github.localhost', label: 'Work account', username: 'dev-team', loginUrl: 'https://github.localhost/login', hasPassword: true, password: 'mock-only' },
     { id: 'cr_gh2', site: 'github.localhost', label: 'Bot account', username: 'samen-bot', hasPassword: true, password: 'mock-only' },
     { id: 'cr_st1', site: 'store.localhost', label: 'Staging shop', username: 'qa@acme.localhost', loginUrl: 'https://store.localhost/login', hasPassword: true, password: 'mock-only' },
   ];
+
+  const apps = new Map<string, App>();
+  const appIcons = new Map<string, string>();
+  for (const seed of APP_SEEDS) {
+    const id = newId('app_');
+    apps.set(id, {
+      id,
+      name: seed.name,
+      shortName: seed.name,
+      startUrl: seed.startUrl,
+      scope: new URL(seed.startUrl).origin + '/',
+      themeColor: null,
+      backgroundColor: seed.bg,
+      display: 'standalone',
+      hasIcon: true,
+      persist: seed.persist,
+      addedAt: Date.now() - seed.ageDays * 86_400e3,
+      lastLaunchedAt: null,
+      runningCanId: null,
+      openCanIds: [],
+    });
+    appIcons.set(id, makeIcon(seed.bg, seed.mark));
+  }
+  const appList = (): App[] => [...apps.values()].sort((a, b) => a.addedAt - b.addedAt).map(a => ({ ...a }));
+  // Same rule as the daemon: every can whose appId is the app is one of its open cans.
+  const emitApps = () => {
+    for (const a of apps.values()) {
+      a.openCanIds = [...boxes.values()].filter(b => b.appId === a.id && b.status !== 'closed').map(b => b.id);
+    }
+    emit({ type: 'apps:changed', apps: appList() });
+  };
+  const appNamed = (name: string) => [...apps.values()].find(a => a.name === name);
 
   const profileStore: Array<{ name: string; sizeBytes: number; updatedAt: number }> = [
     { name: 'github', sizeBytes: 4_410_000, updatedAt: Date.now() - 3 * 3600e3 },
@@ -292,9 +376,11 @@ export function createMockApi(): SamenApi {
     createdAt: b.createdAt,
     lastAction: b.lastAction ? { ...b.lastAction } : null,
     tabs: b.tabs,
+    appId: b.appId,
+    chromeProfile: b.chromeProfile,
   });
 
-  const emit = (e: SamenEvent) => {
+  const emit =(e: SamenEvent) => {
     if (e.type === 'box:log') {
       recentLogs.push(e);
       if (recentLogs.length > 300) recentLogs.shift();
@@ -410,11 +496,21 @@ export function createMockApi(): SamenApi {
         pageIdx: 0,
         scene: s.scene,
         frameTimer: null,
+        appId: null,
+        chromeProfile: null,
       };
       setPage(b, 0);
       boxes.set(b.id, b);
       if (s.last) {
         b.lastAction = { name: s.last.name, ms: s.last.ms, ok: s.last.ok, at: now - s.last.agoSec * 1000 };
+      }
+      if (s.app) {
+        const app = appNamed(s.app);
+        if (app) {
+          b.appId = app.id;
+          app.runningCanId = b.id;
+          app.lastLaunchedAt = now - s.ageMin * 60e3;
+        }
       }
     }
     // Seed a little log history so the focus view is not empty on first open.
@@ -450,10 +546,13 @@ export function createMockApi(): SamenApi {
       }
       const id = newId('b-');
       const persistent = !!o.profile && settings.persistProfiles;
+      // Mirrors the daemon: a can with no explicit profile starts from the default Chrome profile, if one is set.
+      const chromeProfile = o.chromeProfile ?? (!o.profile ? settings.defaultChromeProfile ?? null : null);
       const b: MockBox = {
         id,
         name: o.name?.trim() || `can-${id.slice(2, 6)}`,
         profile: o.profile ?? null,
+        chromeProfile,
         persistent,
         status: 'starting',
         url: 'about:blank',
@@ -465,6 +564,7 @@ export function createMockApi(): SamenApi {
         pageIdx: 0,
         scene: 'article',
         frameTimer: null,
+        appId: null,
       };
       boxes.set(id, b);
       emitBox('box:created', b);
@@ -484,6 +584,153 @@ export function createMockApi(): SamenApi {
       b.status = 'closed';
       boxes.delete(id);
       emit({ type: 'box:closed', boxId: id });
+      const running = [...apps.values()].find(a => a.runningCanId === id);
+      if (running) running.runningCanId = null;
+      if (running || b.appId) emitApps();
+    },
+
+    input(boxId: string, args: InputArgs) {
+      const b = boxes.get(boxId);
+      if (!b) return;
+      // The demo page does not react to a person. Presses and typing still show in the action log.
+      let action: string | null = null;
+      if (args.kind === 'mouse' && args.type === 'mousePressed' && args.button === 'left') action = 'click';
+      if (args.kind === 'key' && args.type === 'char') action = 'type';
+      if (args.kind === 'text') action = 'type';
+      if (!action) return;
+      const at = Date.now();
+      emit({ type: 'box:log', boxId, action, ms: 0, ok: true, at });
+    },
+
+    async listApps() {
+      return appList();
+    },
+
+    async installApp(url: string) {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        throw new Error('Enter a full address starting with https://.');
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('Use a website address starting with https://.');
+      await sleep(1100);
+      if (parsed.hostname.includes('offline')) throw new Error(`${parsed.host} did not answer. Check the address and try again.`);
+      if ([...apps.values()].some(a => a.startUrl === parsed.href || a.scope === parsed.origin + '/')) {
+        throw new Error('This app is already installed.');
+      }
+      const id = newId('app_');
+      const name = hostLabel(parsed.href);
+      const bg = ['#3b4660', '#5c4a36', '#2b5a4b', '#44464a'][rand(4)] ?? '#44464a';
+      const app: App = {
+        id,
+        name,
+        shortName: name,
+        startUrl: parsed.href,
+        scope: parsed.origin + '/',
+        themeColor: null,
+        backgroundColor: bg,
+        display: 'standalone',
+        hasIcon: true,
+        persist: false,
+        addedAt: Date.now(),
+        lastLaunchedAt: null,
+        runningCanId: null,
+        openCanIds: [],
+      };
+      apps.set(id, app);
+      appIcons.set(id, makeIcon(bg, name.charAt(0)));
+      emitApps();
+      return { ...app };
+    },
+
+    async updateApp(id: string, p: AppPatch) {
+      const app = apps.get(id);
+      if (!app) throw new Error('No such app.');
+      if (p.name !== undefined) {
+        const name = p.name.trim();
+        if (!name) throw new Error('Enter a name.');
+        app.name = name;
+        app.shortName = name;
+      }
+      if (p.persist !== undefined) app.persist = p.persist;
+      emitApps();
+      return { ...app };
+    },
+
+    async removeApp(id: string) {
+      if (!apps.delete(id)) throw new Error('No such app.');
+      appIcons.delete(id);
+      emitApps();
+    },
+
+    async launchApp(id: string) {
+      const app = apps.get(id);
+      if (!app) throw new Error('No such app.');
+      const running = app.runningCanId ? boxes.get(app.runningCanId) : undefined;
+      if (running) return pub(running);
+      const cans = [...boxes.values()].filter(b => b.status !== 'closed').length;
+      if (cans >= settings.maxBoxes) throw new Error(`Can limit reached (${settings.maxBoxes}). Raise it in Settings.`);
+      const canId = newId('b-');
+      const b: MockBox = {
+        id: canId,
+        name: app.shortName,
+        profile: app.persist ? app.name.toLowerCase() : null,
+        persistent: app.persist && settings.persistProfiles,
+        status: 'starting',
+        url: app.startUrl,
+        title: app.name,
+        createdAt: Date.now(),
+        lastAction: null,
+        tabs: 1,
+        pages: [{ url: app.startUrl, title: app.name }],
+        pageIdx: 0,
+        scene: 'article',
+        frameTimer: null,
+        appId: id,
+        chromeProfile: null,
+      };
+      boxes.set(canId, b);
+      app.runningCanId = canId;
+      app.lastLaunchedAt = Date.now();
+      emitBox('box:created', b);
+      emitApps();
+      window.setTimeout(() => {
+        if (b.status === 'starting') {
+          b.status = 'idle';
+          if (boxes.has(canId)) emitBox('box:updated', b);
+        }
+      }, 900);
+      return pub(b);
+    },
+
+    async openAppInCan(canId: string, appId: string) {
+      const b = boxes.get(canId);
+      if (!b) throw new Error('No such can.');
+      const app = apps.get(appId);
+      if (!app) throw new Error('No such app.');
+      if (b.appId === appId) return pub(b);
+      if ([...apps.values()].some(a => a.runningCanId === canId)) throw new Error('That can belongs to an app. Use another can.');
+      b.appId = appId;
+      b.pages = [{ url: app.startUrl, title: app.name }];
+      setPage(b, 0);
+      emitBox('box:updated', b);
+      emitApps();
+      return pub(b);
+    },
+
+    async exitAppMode(canId: string) {
+      const b = boxes.get(canId);
+      if (!b) throw new Error('No such can.');
+      if ([...apps.values()].some(a => a.runningCanId === canId)) throw new Error('That can belongs to an app. Close the can instead.');
+      b.appId = null;
+      emitBox('box:updated', b);
+      emitApps();
+      return pub(b);
+    },
+
+    async getAppIcon(id: string) {
+      return appIcons.get(id) ?? null;
     },
 
     async action(id, action, args) {
@@ -536,6 +783,35 @@ export function createMockApi(): SamenApi {
     async deleteCredential(id) {
       const i = credentials.findIndex(x => x.id === id);
       if (i >= 0) credentials.splice(i, 1);
+    },
+
+    async listChromeProfiles() {
+      const inUse = (dir: string) => [...boxes.values()].some(b => b.status !== 'closed' && b.chromeProfile === dir);
+      return {
+        available: true,
+        profiles: chromeProfiles.map(p => ({ ...p, skipped: [...p.skipped], inUse: inUse(p.dir) })),
+      };
+    },
+
+    async importChromeProfile(dir): Promise<ChromeProfile> {
+      const p = chromeProfiles.find(x => x.dir === dir);
+      if (!p) throw new Error(`No Chrome profile "${dir}"`);
+      // Imports take a few seconds in the real app; the demo waits so the loading state shows.
+      await new Promise(r => window.setTimeout(r, 1400));
+      p.imported = true;
+      p.importedAt = Date.now();
+      p.sizeBytes = 83 * 1048576;
+      return { ...p, skipped: [...p.skipped] };
+    },
+
+    async removeChromeProfile(dir) {
+      if ([...boxes.values()].some(b => b.status !== 'closed' && b.chromeProfile === dir)) {
+        throw new Error(`Chrome profile "${dir}" is in use by an open can; close the can first`);
+      }
+      const p = chromeProfiles.find(x => x.dir === dir);
+      if (!p) return;
+      Object.assign(p, { imported: false, importedAt: null, sizeBytes: null, skipped: [] });
+      if (settings.defaultChromeProfile === dir) settings.defaultChromeProfile = null;
     },
 
     async listProfiles(): Promise<ProfileInfo[]> {

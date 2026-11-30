@@ -10,6 +10,7 @@ import { BoxManager, type ActionResult } from './manager.js';
 import { SettingsStore, DEFAULT_SETTINGS, type SettingsPatch } from './settings.js';
 import { CredentialVault, type CredentialInput, type CredentialPatch } from './vault.js';
 import { ProfileStore } from './profiles.js';
+import type { AppUpdatePatch } from './apps.js';
 
 export const DAEMON_VERSION = '0.1.0';
 export const DEFAULT_PORT = 47821;
@@ -72,9 +73,10 @@ function errorMessage(err: unknown): string {
 function classify(err: unknown): number {
   if (err instanceof HttpError) return err.status;
   const msg = errorMessage(err);
-  if (/^No (box|credential)\b/.test(msg)) return 404;
-  if (/limit reached|in use|already used/.test(msg)) return 409;
-  if (/required|^Invalid/i.test(msg)) return 400;
+  if (/^No (box|can|credential|app)\b/.test(msg)) return 404;
+  if (/limit reached|in use|already used|dedicated can|is being imported|already being imported/.test(msg)) return 409;
+  if (/^No Chrome profile|is not installed here/.test(msg)) return 404;
+  if (/required|^Invalid|not both|not imported yet/i.test(msg)) return 400;
   return 500;
 }
 
@@ -106,8 +108,17 @@ function settingsPatch(body: unknown): SettingsPatch {
   if ('maxBoxes' in out && (!Number.isInteger(out.maxBoxes) || (out.maxBoxes as number) < 1)) {
     throw new HttpError(400, 'maxBoxes must be a positive integer');
   }
+  if ('warmPool' in out && (!Number.isInteger(out.warmPool) || (out.warmPool as number) < 0 || (out.warmPool as number) > 4)) {
+    throw new HttpError(400, 'warmPool must be an integer from 0 to 4');
+  }
   if ('screencast' in out && (typeof out.screencast !== 'object' || out.screencast === null)) {
     throw new HttpError(400, 'screencast must be an object');
+  }
+  if ('defaultChromeProfile' in out) {
+    const v = out.defaultChromeProfile;
+    if (v !== null && (typeof v !== 'string' || !v.trim())) {
+      throw new HttpError(400, 'defaultChromeProfile must be a Chrome profile name or null');
+    }
   }
   return out as SettingsPatch;
 }
@@ -220,6 +231,8 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
   const vault = new CredentialVault(dataDir);
   const profiles = new ProfileStore(dataDir);
   const manager = new BoxManager({ dataDir, settings, vault, profiles });
+  manager.warm();
+  const apps = manager.apps;
   const preferred = opts.port ?? portFromEnv() ?? DEFAULT_PORT;
 
   let port = 0;
@@ -272,11 +285,21 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
         const info = await manager.create({
           name: optString(b.name, 'name'),
           profile: optString(b.profile, 'profile'),
+          chromeProfile: optString(b.chromeProfile, 'chromeProfile'),
         });
         return { status: 201, body: info };
       }
       if (parts.length === 2 && id && method === 'GET') return ok(manager.get(id));
       if (parts.length === 3 && id && sub === 'logs' && method === 'GET') return ok({ logs: manager.logs(id) });
+      if (parts.length === 3 && id && sub === 'app' && method === 'POST') {
+        const b = requireObject(body);
+        const appId = optString(b.appId, 'appId');
+        const url = optString(b.url, 'url');
+        return ok(await manager.openApp(id, { appId, url }));
+      }
+      if (parts.length === 3 && id && sub === 'app' && method === 'DELETE') {
+        return ok(await manager.closeApp(id));
+      }
       if (parts.length === 2 && id && method === 'DELETE') {
         await manager.close(id, 'closed by client (DELETE /boxes/:id)');
         return ok({ ok: true });
@@ -291,9 +314,60 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
       }
     }
 
+    if (head === 'apps') {
+      if (parts.length === 1 && method === 'GET') return ok({ apps: apps.list() });
+      if (parts.length === 1 && method === 'POST') {
+        const url = optString(requireObject(body).url, 'url');
+        if (!url) throw new HttpError(400, 'url is required');
+        try {
+          return ok(await apps.install(url));
+        } catch (err) {
+          // Bad input stays a 400; anything else is a failed fetch of the page, manifest or icon.
+          if (/^(Invalid|Only http)/.test(errorMessage(err))) throw err;
+          throw new HttpError(502, errorMessage(err));
+        }
+      }
+      if (parts.length === 2 && id && method === 'PUT') {
+        const b = requireObject(body);
+        const patch: AppUpdatePatch = {};
+        if ('name' in b) patch.name = b.name;
+        if ('persist' in b) patch.persist = b.persist;
+        return ok(apps.update(id, patch));
+      }
+      if (parts.length === 2 && id && method === 'DELETE') {
+        await apps.remove(id);
+        return ok({ ok: true });
+      }
+      if (parts.length === 3 && id && sub === 'launch' && method === 'POST') {
+        return ok(await apps.launch(id));
+      }
+      if (parts.length === 3 && id && sub === 'icon' && method === 'GET') {
+        const icon = apps.icon(id);
+        if (!icon) throw new HttpError(404, 'App has no icon');
+        return ok(icon);
+      }
+    }
+
     if (head === 'settings' && parts.length === 1) {
       if (method === 'GET') return ok(settings.get());
-      if (method === 'PUT') return ok(settings.update(settingsPatch(body)));
+      if (method === 'PUT') {
+        const patch = settingsPatch(body);
+        if (typeof patch.defaultChromeProfile === 'string' && !manager.chrome.isImported(patch.defaultChromeProfile)) {
+          throw new HttpError(400, `Chrome profile "${patch.defaultChromeProfile}" is not imported yet`);
+        }
+        return ok(settings.update(patch));
+      }
+    }
+
+    if (head === 'chrome-profiles') {
+      if (parts.length === 1 && method === 'GET') return ok(await manager.listChromeProfiles());
+      if (parts.length === 3 && id && sub === 'import' && method === 'POST') {
+        return ok(await manager.importChromeProfile(id));
+      }
+      if (parts.length === 2 && id && method === 'DELETE') {
+        await manager.removeChromeProfile(id);
+        return ok({ ok: true });
+      }
     }
 
     if (head === 'credentials') {
@@ -427,6 +501,8 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
 
   // ------------------------------------------------------------------ event fan-out
 
+  // apps:changed comes from the AppStore's 'changed' event (install, update, remove, launch, and cans running apps).
+  const broadcastApps = () => broadcast({ type: 'apps:changed', apps: apps.list() });
   const onCreated = (box: unknown) => broadcast({ type: 'box:created', box });
   const onUpdated = (box: unknown) => broadcast({ type: 'box:updated', box });
   const onClosed = (box: { id: string }) => {
@@ -482,6 +558,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
 
   for (const [name, fn] of managerListeners) manager.on(name, fn);
   settings.on('change', onSettings);
+  apps.on('changed', broadcastApps);
 
   // ------------------------------------------------------------------ shutdown
 
@@ -513,6 +590,7 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Daemon
     process.off('SIGTERM', onSignal);
     for (const [name, fn] of managerListeners) manager.off(name, fn);
     settings.off('change', onSettings);
+    apps.off('changed', broadcastApps);
 
     // Stop accepting requests and drop idle keep-alive sockets.
     const stopped = new Promise<void>((resolve) => bound.close(() => resolve()));

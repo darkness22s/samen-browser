@@ -1,5 +1,6 @@
-import { type Box, attachFrameTarget, retainFrames } from '../api';
+import { type Box, type InputArgs, attachFrameTarget, retainFrames } from '../api';
 import { h, icon, clock } from '../dom';
+import { PageControl } from './control';
 
 export interface LogEntry {
   boxId: string;
@@ -13,6 +14,14 @@ export interface LogEntry {
 export interface FocusHandlers {
   back(): void;
   close(id: string): void;
+  /** Sends one input to the can shown here. Fire-and-forget. */
+  input(boxId: string, args: InputArgs): void;
+  /** Data URL of an installed app's icon, or null. */
+  appIcon(appId: string): string | null;
+  /** Display name of an imported Chrome profile by its directory name, or null while unknown. */
+  chromeName(dir: string): string | null;
+  /** Returns the can from app mode to normal browsing. */
+  exitAppMode(id: string): void;
 }
 
 const LOG_LIMIT = 200;
@@ -23,17 +32,23 @@ const logKey = (e: LogEntry): string => `${e.at}|${e.action}|${e.ms}|${e.ok}|${e
 
 // Full-screen view of one box. The page fills the window; a floating toolbar shows on mouse
 // movement and fades after a short idle. The action log sits behind a toolbar toggle.
+// The page itself is live: pointer and keyboard input go to it (see PageControl).
 export class FocusView {
   readonly el: HTMLElement;
   private boxId: string | null = null;
   private readonly img: HTMLImageElement;
+  private readonly frame: HTMLElement;
+  private readonly appImg: HTMLImageElement;
   private readonly url: HTMLElement;
+  private readonly exitBtn: HTMLButtonElement;
   private readonly name: HTMLElement;
+  private readonly chromeTag: HTMLElement;
   private readonly status: HTMLElement;
   private readonly logBtn: HTMLButtonElement;
   private readonly logPanel: HTMLElement;
   private readonly logList: HTMLOListElement;
   private readonly logEmpty: HTMLElement;
+  private readonly control: PageControl;
   private logs: LogEntry[] = [];
   private detachFrame: (() => void) | null = null;
   private release: (() => void) | null = null;
@@ -42,12 +57,30 @@ export class FocusView {
   constructor(private readonly handlers: FocusHandlers) {
     this.img = h('img', { alt: '', draggable: 'false' });
     this.img.addEventListener('load', () => this.img.classList.add('is-live'));
+    this.frame = h('div', { class: 'stage-frame' }, this.img);
+    const stage = h('div', { class: 'stage' }, this.frame);
+    this.control = new PageControl(stage, this.frame, this.img, args => {
+      if (this.boxId) this.handlers.input(this.boxId, args);
+    });
 
+    this.appImg = h('img', { class: 'focus-app', alt: '', draggable: 'false', hidden: true });
     this.url = h('span', { class: 'focus-url' });
+    this.exitBtn = h('button', {
+      type: 'button',
+      class: 'btn btn--secondary',
+      title: 'Back to normal browsing in this can',
+      hidden: true,
+      onclick: () => {
+        if (this.boxId) this.handlers.exitAppMode(this.boxId);
+      },
+    }, 'Exit app');
     this.name = h('span', { class: 'focus-name' });
+    this.chromeTag = h('span', { class: 'focus-chrome', hidden: true });
     this.status = h('span', { class: 'focus-status', 'data-status': 'idle' },
       h('span', { class: 'dot', 'aria-hidden': 'true' }),
+      this.appImg,
       this.name,
+      this.chromeTag,
     );
 
     this.logBtn = h('button', {
@@ -69,6 +102,7 @@ export class FocusView {
       }, icon('back')),
       this.status,
       this.url,
+      this.exitBtn,
       this.logBtn,
       h('button', {
         type: 'button',
@@ -90,7 +124,7 @@ export class FocusView {
     );
 
     this.el = h('section', { class: 'focus', hidden: true },
-      h('div', { class: 'stage' }, h('div', { class: 'stage-frame' }, this.img)),
+      stage,
       h('div', { class: 'focus-drag', 'aria-hidden': 'true' }), // window drag strip; the bar above stays clickable
       bar,
       this.logPanel,
@@ -132,6 +166,7 @@ export class FocusView {
   hide(): void {
     window.clearTimeout(this.idleTimer);
     this.el.classList.remove('is-ui');
+    this.control.reset();
     this.release?.();
     this.release = null;
     this.detachFrame?.();
@@ -172,6 +207,18 @@ export class FocusView {
     this.name.title = label;
     this.url.textContent = b.url === 'about:blank' ? '' : b.url;
     this.url.title = b.url;
+    this.exitBtn.hidden = !b.appId;
+    // A can started from an imported Chrome profile says so, in muted text after its name.
+    const chromeName = b.chromeProfile ? this.handlers.chromeName(b.chromeProfile) ?? b.chromeProfile : null;
+    this.chromeTag.hidden = !chromeName;
+    this.chromeTag.textContent = chromeName ? `Chrome · ${chromeName}` : '';
+    const appIcon = b.appId ? this.handlers.appIcon(b.appId) : null;
+    this.appImg.hidden = appIcon === null;
+    if (appIcon) {
+      if (this.appImg.getAttribute('src') !== appIcon) this.appImg.setAttribute('src', appIcon);
+    } else {
+      this.appImg.removeAttribute('src');
+    }
   }
 
   private renderLog(): void {

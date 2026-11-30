@@ -5,6 +5,8 @@ export interface GridHandlers {
   open(id: string): void;
   close(id: string): void;
   create(): void;
+  /** Data URL of an installed app's icon, or null while it loads (or the can is a plain can). */
+  appIcon(appId: string): string | null;
 }
 
 interface Card {
@@ -12,6 +14,8 @@ interface Card {
   open: HTMLButtonElement;
   img: HTMLImageElement;
   dot: HTMLElement;
+  index: HTMLElement;
+  appImg: HTMLImageElement;
   name: HTMLElement;
   host: HTMLElement;
   detachFrame: () => void;
@@ -45,7 +49,7 @@ export class GridView {
   private forced: number | null = null;
   private offline = false;
 
-  constructor(private readonly handlers: GridHandlers) {
+  constructor(private readonly handlers: GridHandlers, top: HTMLElement | null = null) {
     this.grid = h('div', { class: 'grid' });
     this.emptyTitle = h('h2', { class: 'empty-title' }, 'No cans running');
     this.emptySub = h('p', { class: 'empty-sub' });
@@ -60,7 +64,7 @@ export class GridView {
       ghost,
       h('div', { class: 'empty-copy' }, this.emptyTitle, this.emptySub, openBtn),
     );
-    this.el = h('div', { class: 'grid-view' }, this.grid, this.empty);
+    this.el = h('div', { class: 'grid-view' }, top, this.grid, this.empty);
 
     // Subscribe to frames only for cards that are on screen.
     this.io = new IntersectionObserver(entries => {
@@ -167,9 +171,11 @@ export class GridView {
 
     const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
     const index = h('span', { class: 'card-index', 'aria-hidden': 'true' });
+    // A can that runs an installed app shows the app's icon where the position number would be.
+    const appImg = h('img', { class: 'card-app', alt: '', draggable: 'false', hidden: true });
     const name = h('span', { class: 'card-name' });
     const host = h('span', { class: 'card-host' });
-    const foot = h('div', { class: 'card-foot' }, dot, index, name, host);
+    const foot = h('div', { class: 'card-foot' }, dot, index, appImg, name, host);
 
     // Delete closes the focused card; Enter opens it through the button's own click.
     root.addEventListener('keydown', e => {
@@ -180,7 +186,7 @@ export class GridView {
     });
 
     root.append(open, close, foot);
-    return { root, open, img, dot, name, host, detachFrame: attachFrameTarget(id, img), release: null };
+    return { root, open, img, dot, index, appImg, name, host, detachFrame: attachFrameTarget(id, img), release: null };
   }
 
   private paint(card: Card, b: Box): void {
@@ -194,6 +200,11 @@ export class GridView {
     card.name.title = label;
     card.host.textContent = blank ? 'new tab' : hostOf(b.url);
     card.host.title = blank ? '' : b.url;
+    const appIcon = b.appId ? this.handlers.appIcon(b.appId) : null;
+    card.index.hidden = appIcon !== null;
+    card.appImg.hidden = appIcon === null;
+    if (appIcon && card.appImg.getAttribute('src') !== appIcon) card.appImg.setAttribute('src', appIcon);
+    if (!appIcon) card.appImg.removeAttribute('src');
   }
 
   private removeCard(id: string): void {

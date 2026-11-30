@@ -33,6 +33,64 @@ export interface BoxInfo {
   createdAt: string;
   lastAction: LastAction | null;
   tabs: number;
+  /** Id of the installed app this can was launched from, or null for an ordinary can. */
+  appId: string | null;
+  /** Chrome profile directory this can started from (an import, see chrome-profiles.ts), or null. */
+  chromeProfile: string | null;
+}
+
+/**
+ * A cookie in the shape Network.setCookies takes. A Chrome-profile clone gets its primary can's cookies this way,
+ * because the import's cookie database is locked while the primary runs. Values stay in memory.
+ */
+export interface SeedCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  secure: boolean;
+  httpOnly: boolean;
+  sameSite?: 'Strict' | 'Lax' | 'None';
+  /** Unix seconds. Omitted for session cookies. */
+  expires?: number;
+  priority?: 'Low' | 'Medium' | 'High';
+  sameParty?: boolean;
+  sourceScheme?: 'Unset' | 'NonSecure' | 'Secure';
+  sourcePort?: number;
+  partitionKey?: { topLevelSite: string; hasCrossSiteAncestor: boolean };
+}
+
+/** Pointer or keyboard input for the `input` action. Coordinates are CSS pixels in the 1280x800 viewport. */
+export type InputArgs =
+  | {
+      kind: 'mouse';
+      type: 'mouseMoved' | 'mousePressed' | 'mouseReleased' | 'mouseWheel';
+      x: number;
+      y: number;
+      button?: 'left' | 'right' | 'middle' | 'none';
+      clickCount?: number;
+      deltaX?: number;
+      deltaY?: number;
+      modifiers?: number;
+    }
+  | {
+      kind: 'key';
+      type: 'keyDown' | 'keyUp' | 'rawKeyDown' | 'char';
+      key: string;
+      code: string;
+      windowsVirtualKeyCode?: number;
+      text?: string;
+      modifiers?: number;
+    }
+  | { kind: 'text'; text: string };
+
+/** One queued Input.* command. Consecutive unsent mouse moves are merged into the newest one. */
+interface InputJob {
+  method: 'Input.dispatchMouseEvent' | 'Input.dispatchKeyEvent' | 'Input.insertText';
+  params: Record<string, unknown>;
+  session: CDPSession;
+  move: boolean;
+  waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
 }
 
 export interface ActionLog {
@@ -55,6 +113,39 @@ export interface BoxCreateOptions {
   persistent: boolean;
   settings: Settings;
   vault: CredentialVault;
+  appId?: string | null;
+  /** display-mode an app can runs in: its manifest display when standalone/fullscreen/minimal-ui, else standalone. */
+  displayMode?: string | null;
+  /** Chrome profile this can runs from (its user-data-dir is an import or a clone of one). Enables extensions. */
+  chromeProfile?: string | null;
+  /** Cookies to set before the first page loads (clones of a Chrome-profile import). */
+  seedCookies?: SeedCookie[] | null;
+}
+
+/**
+ * Page-side part of app mode. With a mode, it stops the browser's install prompt and answers (display-mode: X)
+ * media queries as an installed app would: true for the app's mode, false for the others. With null, it turns
+ * both off again on the current page. Chrome's Emulation.setEmulatedMedia does not apply display-mode, so this part
+ * is done in the page. The original matchMedia is kept on window so the shim can be removed later.
+ */
+function appPageScript(mode: string | null): string {
+  return `(() => {
+  const mode = ${JSON.stringify(mode)};
+  if (!window.__samenOrigMatchMedia) window.__samenOrigMatchMedia = window.matchMedia.bind(window);
+  if (!window.__samenInstallGuard) {
+    window.__samenInstallGuard = true;
+    window.addEventListener('beforeinstallprompt', (e) => {
+      if (window.__samenAppMode) { e.preventDefault(); e.stopImmediatePropagation(); }
+    }, true);
+  }
+  window.__samenAppMode = mode;
+  if (mode === null) { window.matchMedia = window.__samenOrigMatchMedia; return; }
+  window.matchMedia = (query) => {
+    const q = String(query).replace(/\\(\\s*display-mode\\s*:\\s*([a-z-]+)\\s*\\)/gi, (_m, v) =>
+      v.toLowerCase() === window.__samenAppMode ? '(min-width: 0px)' : '(min-width: 999999px)');
+    return window.__samenOrigMatchMedia(q);
+  };
+})();`;
 }
 
 export interface NavigateArgs {
@@ -71,6 +162,8 @@ export interface TargetArgs {
 interface Tab {
   targetId: string;
   session: CDPSession;
+  /** Identifier of the app-mode script registered on this tab, while the can is in app mode. */
+  appScriptId: string | null;
   title: string;
   url: string;
   mainFrameId: string | null;
@@ -79,6 +172,15 @@ interface Tab {
   loadWaiters: Set<() => void>;
   /** Renderer crashes seen on this tab (Inspector.targetCrashed). */
   crashes: number;
+  /** Main-frame load and commit events seen so far (start, commit, stop, same-document). Settle uses it to tell a load that already began. */
+  loads: number;
+  /** Main-frame navigations the page requested (Page.frameRequestedNavigation). Settle waits only when this moved. */
+  navs: number;
+  /**
+   * Whether html/body of the current document use CSS scroll-behavior: smooth. Probed once per document (null until
+   * then, reset on every main-frame navigation). Only smooth pages need the instant-scroll style around evaluate.
+   */
+  smooth: boolean | null;
 }
 
 interface Waiter {
@@ -90,6 +192,10 @@ interface Mark {
   activity: number;
   tabCount: number;
   tab: Tab | null;
+  /** Tab.loads when the input started. */
+  loads: number;
+  /** Tab.navs when the input started. */
+  navs: number;
 }
 
 interface KeyDef {
@@ -102,6 +208,10 @@ interface KeyDef {
 
 /** After an input that may navigate, wait this long for a navigation to start before deciding it did not. */
 const NAV_WINDOW_MS = 50;
+/** After an input with no navigation seen, how long to listen for one a page timer starts. Ends early on any event. */
+const NAV_QUIET_MS = 10;
+/** An action still running after this long is announced as 'busy'. Shorter ones are reported only when they end. */
+const BUSY_SHOW_MS = 50;
 const LOAD_TIMEOUT_MS = 10_000;
 const SNAPSHOT_ACTIONS = new Set(['navigate', 'click', 'type', 'press', 'login']);
 const BUTTON_MASK: Record<string, number> = { left: 1, right: 2, middle: 4 };
@@ -280,31 +390,137 @@ const SCROLL_FN = `function (o) {
 /** Injected while an evaluate or scroll runs, so script-driven scrolls are instant (see instantScroll). */
 const INSTANT_STYLE_ID = '__samen_instant_scroll';
 /*
- * Note: do not read getComputedStyle() before adding this. Reading the page's computed scroll-behavior first
- * made the next scrollTo(0, 0) take ~400 ms again, because the scroll promise waited for the smooth animation.
- * The selector is html/body only, which keeps the style recalculation cheap on large pages.
+ * One script does the smooth-scroll probe and, on smooth pages only, adds the instant style. It runs as its own
+ * Runtime.evaluate that is sent ahead of the expression (not awaited), so there is no extra round trip. It reads
+ * inline styles and same-origin stylesheet rules, not getComputedStyle: a computed-style read on a fresh document
+ * forces a style recalculation (about 1.5 ms on the first evaluate after a navigation). getComputedStyle is used
+ * only when a cross-origin stylesheet cannot be read. Returns 0 (not smooth), 1 (style added) or 2 (smooth, and the
+ * style is already there from an evaluate still in flight).
+ * The selector test is html/body/:root only, which keeps the style recalculation cheap on large pages.
  */
-const INSTANT_SCROLL_ON = `(() => {
+const INSTANT_SCROLL_ON = String.raw`(() => {
   const root = document.documentElement;
-  if (!root || document.getElementById('${INSTANT_STYLE_ID}')) return false;
+  if (!root) return 0;
+  if (document.getElementById('${INSTANT_STYLE_ID}')) return 2;
+  const body = document.body;
+  let smooth = root.style.scrollBehavior === 'smooth' || (!!body && body.style.scrollBehavior === 'smooth');
+  let uncertain = false;
+  const scan = (rules) => {
+    for (const r of rules) {
+      if (r.selectorText === undefined) {
+        if (r.cssRules && scan(r.cssRules)) return true;
+        continue;
+      }
+      if (/(^|[\s,>+~])(html|body|:root)(?![\w-])/i.test(r.selectorText) && r.style.getPropertyValue('scroll-behavior') === 'smooth') return true;
+    }
+    return false;
+  };
+  if (!smooth) {
+    for (const sheet of document.styleSheets) {
+      let rules;
+      try { rules = sheet.cssRules; } catch (e) { uncertain = true; continue; }
+      if (scan(rules)) { smooth = true; break; }
+    }
+  }
+  if (!smooth && uncertain) {
+    smooth = getComputedStyle(root).scrollBehavior === 'smooth' || (!!body && getComputedStyle(body).scrollBehavior === 'smooth');
+  }
+  if (!smooth) return 0;
   const style = document.createElement('style');
   style.id = '${INSTANT_STYLE_ID}';
   style.textContent = 'html,body{scroll-behavior:auto !important}';
   (document.head || root).appendChild(style);
-  return true;
+  return 1;
 })()`;
+/** The after-input barrier (see #settle): one macrotask turn in the page. */
+const BARRIER_EXPR = 'new Promise((r) => setTimeout(r, 0))';
 const INSTANT_SCROLL_OFF = `document.getElementById('${INSTANT_STYLE_ID}')?.remove()`;
+
+const MOUSE_TYPES = new Set(['mouseMoved', 'mousePressed', 'mouseReleased', 'mouseWheel']);
+const MOUSE_BUTTONS = new Set(['left', 'right', 'middle', 'none']);
+const KEY_TYPES = new Set(['keyDown', 'keyUp', 'rawKeyDown', 'char']);
+
+function finiteOr(v: unknown, fallback: number, name: string): number {
+  if (v === undefined || v === null) return fallback;
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`Invalid input: ${name} must be a number`);
+  return v;
+}
+
+/** Map a mouse input to Input.dispatchMouseEvent params. */
+function mouseJob(a: Extract<InputArgs, { kind: 'mouse' }>): Pick<InputJob, 'method' | 'params' | 'move'> {
+  if (!MOUSE_TYPES.has(a.type)) throw new Error(`Invalid input: mouse type "${a.type}"`);
+  const x = finiteOr(a.x, NaN, 'x');
+  const y = finiteOr(a.y, NaN, 'y');
+  const button = a.button ?? 'none';
+  if (!MOUSE_BUTTONS.has(button)) throw new Error(`Invalid input: button "${button}"`);
+  const modifiers = finiteOr(a.modifiers, 0, 'modifiers');
+  if (a.type === 'mouseWheel') {
+    return {
+      method: 'Input.dispatchMouseEvent',
+      move: false,
+      params: {
+        type: 'mouseWheel',
+        x,
+        y,
+        deltaX: finiteOr(a.deltaX, 0, 'deltaX'),
+        deltaY: finiteOr(a.deltaY, 0, 'deltaY'),
+        modifiers,
+      },
+    };
+  }
+  const mask = BUTTON_MASK[button] ?? 0;
+  return {
+    method: 'Input.dispatchMouseEvent',
+    move: a.type === 'mouseMoved',
+    params: {
+      type: a.type,
+      x,
+      y,
+      button,
+      buttons: a.type === 'mouseReleased' ? 0 : mask,
+      clickCount: finiteOr(a.clickCount, a.type === 'mouseMoved' ? 0 : 1, 'clickCount'),
+      modifiers,
+    },
+  };
+}
+
+/** Map a key input to Input.dispatchKeyEvent params. */
+function keyJob(a: Extract<InputArgs, { kind: 'key' }>): Pick<InputJob, 'method' | 'params' | 'move'> {
+  if (!KEY_TYPES.has(a.type)) throw new Error(`Invalid input: key type "${a.type}"`);
+  if (typeof a.key !== 'string' || !a.key) throw new Error('Invalid input: key must be a non-empty string');
+  const vk = finiteOr(a.windowsVirtualKeyCode, 0, 'windowsVirtualKeyCode');
+  const params: Record<string, unknown> = {
+    type: a.type,
+    key: a.key,
+    code: typeof a.code === 'string' ? a.code : '',
+    modifiers: finiteOr(a.modifiers, 0, 'modifiers'),
+  };
+  if (vk) {
+    params.windowsVirtualKeyCode = vk;
+    params.nativeVirtualKeyCode = vk;
+  }
+  if (a.text !== undefined) {
+    params.text = a.text;
+    params.unmodifiedText = a.text;
+  }
+  return { method: 'Input.dispatchKeyEvent', move: false, params };
+}
 
 /**
  * One boxed Chrome instance with one or more tabs. All control goes through @samen/cdp.
  * Events: 'updated' (BoxInfo), 'log' (ActionLog), 'frame' (FrameEvent), 'closed' (BoxInfo).
  */
 export class Box extends EventEmitter {
-  readonly id: string;
-  readonly name: string;
+  /** Set by adopt() for a pre-launched can; fixed for every other can. */
+  id: string;
+  name: string;
   readonly profile: string | null;
   readonly persistent: boolean;
-  readonly createdAt: string;
+  createdAt: string;
+  #appId: string | null;
+  #displayMode: string;
+  readonly chromeProfile: string | null;
+  readonly #seedCookies: SeedCookie[] | null;
 
   #status: BoxStatus = 'starting';
   #lastAction: LastAction | null = null;
@@ -334,6 +550,8 @@ export class Box extends EventEmitter {
   readonly #settings: Settings;
   readonly #vault: CredentialVault;
   readonly #userDataDir: string;
+  readonly #inputQueue: InputJob[] = [];
+  #inputDraining = false;
 
   private constructor(opts: BoxCreateOptions) {
     super();
@@ -342,6 +560,10 @@ export class Box extends EventEmitter {
     this.profile = opts.profile;
     this.persistent = opts.persistent;
     this.createdAt = new Date().toISOString();
+    this.#appId = opts.appId ?? null;
+    this.#displayMode = opts.displayMode ?? 'standalone';
+    this.chromeProfile = opts.chromeProfile ?? null;
+    this.#seedCookies = opts.seedCookies?.length ? opts.seedCookies : null;
     this.#settings = opts.settings;
     this.#vault = opts.vault;
     this.#userDataDir = opts.userDataDir;
@@ -352,6 +574,23 @@ export class Box extends EventEmitter {
     const box = new Box(opts);
     await box.#start();
     return box;
+  }
+
+  /**
+   * Launch a can the way create() does, for the warm pool (BoxManager.warm). It has no identity yet: adopt() gives it
+   * one when an agent takes it. Only a plain temp-profile can is pooled: no app, no Chrome profile, no profile name.
+   */
+  static async prewarm(opts: BoxCreateOptions): Promise<Box> {
+    const box = new Box(opts);
+    await box.#start();
+    return box;
+  }
+
+  /** Give a pre-launched can its id and name. Its tab and Chrome were already started, so this is synchronous. */
+  adopt(id: string, name: string): void {
+    this.id = id;
+    this.name = name;
+    this.createdAt = new Date().toISOString();
   }
 
   get status(): BoxStatus {
@@ -375,7 +614,45 @@ export class Box extends EventEmitter {
       createdAt: this.createdAt,
       lastAction: this.#lastAction,
       tabs: this.#tabs.length,
+      appId: this.#appId,
+      chromeProfile: this.chromeProfile,
     };
+  }
+
+  /** Id of the installed app this can is in app mode for, or null. */
+  get appId(): string | null {
+    return this.#appId;
+  }
+
+  /** Every cookie this can's Chrome holds, in the shape SeedCookie takes. Used to seed a clone; never shown. */
+  async exportCookies(): Promise<SeedCookie[]> {
+    if (!this.#conn || this.#closed) throw new Error('can is closed');
+    const res = (await this.#conn.send('Storage.getCookies')) as { cookies: any[] };
+    return res.cookies.map((c): SeedCookie => {
+      const out: SeedCookie = {
+        name: c.name,
+        value: c.value,
+        domain: c.domain,
+        path: c.path,
+        secure: c.secure,
+        httpOnly: c.httpOnly,
+      };
+      if (c.sameSite) out.sameSite = c.sameSite;
+      if (typeof c.expires === 'number' && c.expires > 0) out.expires = c.expires;
+      if (c.priority) out.priority = c.priority;
+      if (typeof c.sameParty === 'boolean') out.sameParty = c.sameParty;
+      if (c.sourceScheme) out.sourceScheme = c.sourceScheme;
+      if (typeof c.sourcePort === 'number') out.sourcePort = c.sourcePort;
+      if (c.partitionKey) out.partitionKey = c.partitionKey;
+      return out;
+    });
+  }
+
+  /** Targets Chrome reports for this can (type and url). For diagnostics, e.g. extension service workers. */
+  async targets(): Promise<Array<{ type: string; url: string }>> {
+    if (!this.#conn || this.#closed) throw new Error('can is closed');
+    const res = (await this.#conn.send('Target.getTargets')) as { targetInfos: Array<{ type: string; url: string }> };
+    return res.targetInfos.map((t) => ({ type: t.type, url: t.url }));
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -386,6 +663,7 @@ export class Box extends EventEmitter {
       headless: this.#settings.headless,
       width: VIEWPORT.width,
       height: VIEWPORT.height,
+      extensions: this.chromeProfile !== null,
     });
     this.#chrome = chrome;
     const conn = chrome.connection;
@@ -397,11 +675,28 @@ export class Box extends EventEmitter {
       });
     });
     try {
+      // Headless only: Chrome's own first tab is still finishing its startup when it is handed over, and a first
+      // navigation in it costs about twice what it costs in a tab created now (measured 65 ms against 31 ms). So a
+      // headless can gets a new tab, made here before the can is returned. The first tab stays open and unattached:
+      // closing it right after the new tab was made made clicks hang in five-can parallel runs (reproduced, and gone
+      // without the close). Headed cans keep the first tab, so no extra window tab appears.
       const first = await getFirstPageTarget(conn);
-      this.#known.add(first.targetId);
-      const tab = await this.#attachTab(first, false);
+      let fresh: TargetInfo = first;
+      if (this.#settings.headless) {
+        this.#known.add(first.targetId);
+        const created = await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
+        fresh = { targetId: created.targetId, type: 'page', title: '', url: 'about:blank' };
+      }
+      this.#known.add(fresh.targetId);
+      const tab = await this.#attachTab(fresh, false);
       this.#tabs.push(tab);
       this.#active = tab;
+      if (this.#seedCookies) {
+        // Seeding is best effort: a clone without the cookies still has the profile's other data.
+        await conn.send('Storage.setCookies', { cookies: this.#seedCookies }).catch((e: unknown) => {
+          this.emit('diag', `seed cookies failed: ${e instanceof Error ? e.message : String(e)}`);
+        });
+      }
       conn.on('Target.targetCreated', (p: any) => this.#onTargetCreated(p.targetInfo as TargetInfo));
       conn.on('Target.targetDestroyed', (p: any) => this.#onTargetDestroyed(p.targetId as string));
       conn.on('Target.targetInfoChanged', (p: any) => this.#onTargetInfo(p.targetInfo as TargetInfo));
@@ -480,12 +775,16 @@ export class Box extends EventEmitter {
     const tab: Tab = {
       targetId: ti.targetId,
       session,
+      appScriptId: null,
       title: ti.title,
       url: ti.url,
       mainFrameId: null,
       loading: false,
       loadWaiters: new Set(),
       crashes: 0,
+      smooth: null,
+      loads: 0,
+      navs: 0,
     };
     /**
      * A main-frame load is over on any of these. loadEventFired covers normal loads. frameStoppedLoading
@@ -500,31 +799,38 @@ export class Box extends EventEmitter {
     };
     session.on('Page.frameStartedLoading', (p: any) => {
       if (p.frameId === tab.mainFrameId) {
+        tab.loads += 1;
         tab.loading = true;
         this.#bump();
       }
     });
     session.on('Page.frameStoppedLoading', (p: any) => {
       if (p.frameId !== tab.mainFrameId) return;
+      tab.loads += 1;
       loadDone();
       this.#resumeScreencast(tab);
     });
     session.on('Page.navigatedWithinDocument', (p: any) => {
       if (p.frameId !== tab.mainFrameId) return;
       tab.url = p.url;
+      tab.loads += 1;
       this.#bump();
       loadDone();
       this.#emitUpdated();
       this.#resumeScreencast(tab);
     });
     session.on('Page.frameRequestedNavigation', (p: any) => {
-      if (p.frameId === tab.mainFrameId) this.#bump();
+      if (p.frameId !== tab.mainFrameId) return;
+      tab.navs += 1;
+      this.#bump();
     });
     session.on('Page.frameNavigated', (p: any) => {
       const f = p.frame;
       if (f.parentId) return;
       tab.mainFrameId ??= f.id;
       tab.url = f.url;
+      tab.smooth = null;
+      tab.loads += 1;
       this.#emitUpdated();
     });
     session.on('Page.loadEventFired', () => loadDone());
@@ -534,6 +840,10 @@ export class Box extends EventEmitter {
     session.on('Page.screencastFrame', (p: any) => this.#onScreencastFrame(tab, p));
     // Renderer crash on this tab (the browser is alive). Recovered in #onTabCrashed.
     session.on('Inspector.targetCrashed', () => void this.#onTabCrashed(tab));
+
+    // App cans behave like an installed PWA: standalone display-mode, and no install prompt. Set before the first
+    // navigation so the page's first render already sees them. Applied to every tab, including popups.
+    if (this.#appId) await this.#applyAppMode(tab);
 
     const [, , , , tree, state] = await Promise.all([
       session.send('Page.enable'),
@@ -556,6 +866,56 @@ export class Box extends EventEmitter {
     // A popup that has not committed its URL yet still reads about:blank; treat it as loading.
     tab.loading = !(st.rs === 'complete' && (st.href !== 'about:blank' || !opened));
     return tab;
+  }
+
+  /**
+   * Make one tab behave as an installed app: display-mode emulation, a script for every new document, and the same
+   * script on the current document (which new-document scripts do not reach).
+   */
+  async #applyAppMode(tab: Tab): Promise<void> {
+    const mode = this.#displayMode;
+    const [added] = await Promise.all([
+      tab.session.send<{ identifier: string }>('Page.addScriptToEvaluateOnNewDocument', { source: appPageScript(mode) }),
+      tab.session.send('Emulation.setEmulatedMedia', { features: [{ name: 'display-mode', value: mode }] }),
+      tab.session.send('Runtime.evaluate', { expression: appPageScript(mode), returnByValue: true }).catch(() => {}),
+    ]);
+    tab.appScriptId = added.identifier;
+  }
+
+  /**
+   * Switch this can into app mode for an installed app: every current and future tab gets the app's display mode and
+   * install-prompt suppression, and the can's appId becomes `appId`. The caller navigates to the app's start URL.
+   * Leave with leaveApp().
+   */
+  async enterApp(appId: string, displayMode: string): Promise<void> {
+    if (this.#closed) throw new Error('Can is closed');
+    await Promise.all([...this.#attaching]);
+    if (this.#appId !== null) await this.leaveApp();
+    this.#appId = appId;
+    this.#displayMode = displayMode;
+    await Promise.all(this.#tabs.map((t) => this.#applyAppMode(t)));
+    this.#emitUpdated();
+  }
+
+  /**
+   * Return this can to normal browsing: the app scripts are removed from every tab, emulated media is reset, and the
+   * current pages drop the matchMedia shim. appId becomes null. No-op for a can that is not in app mode.
+   */
+  async leaveApp(): Promise<void> {
+    if (this.#appId === null) return;
+    this.#appId = null;
+    await Promise.all(
+      this.#tabs.map(async (t) => {
+        const id = t.appScriptId;
+        t.appScriptId = null;
+        await Promise.all([
+          id ? t.session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: id }).catch(() => {}) : null,
+          t.session.send('Emulation.setEmulatedMedia', { media: '', features: [] }).catch(() => {}),
+          t.session.send('Runtime.evaluate', { expression: appPageScript(null), returnByValue: true }).catch(() => {}),
+        ]);
+      }),
+    );
+    this.#emitUpdated();
   }
 
   #onTargetCreated(ti: TargetInfo): void {
@@ -691,23 +1051,53 @@ export class Box extends EventEmitter {
   }
 
   #mark(): Mark {
-    return { activity: this.#activity, tabCount: this.#tabs.length, tab: this.#active };
+    const tab = this.#active;
+    return {
+      activity: this.#activity,
+      tabCount: this.#tabs.length,
+      tab,
+      loads: tab?.loads ?? 0,
+      navs: tab?.navs ?? 0,
+    };
   }
 
   /**
-   * After an input: if a navigation or a new tab started (within NAV_WINDOW_MS or already), wait for the
-   * relevant loads. Non-fatal: returns after LOAD_TIMEOUT_MS at most.
+   * After an input: if a navigation or a new tab started, wait for the relevant loads. Non-fatal: returns after
+   * LOAD_TIMEOUT_MS at most.
+   *
+   * Chrome handles an input event before it answers the input's own command, and the renderer reports a
+   * navigation it starts (Page.frameRequestedNavigation) on the way there. So one cheap evaluate on the same
+   * session, sent after the input answered, is a barrier: when it returns, any navigation or load the input
+   * started has been reported. No fixed window is needed for that. (Work that starts later, such as a timer
+   * that navigates, is not waited for.)
    */
-  async #settle(mark: Mark): Promise<void> {
-    await this.#waitActivity(mark.activity, NAV_WINDOW_MS);
-    if (this.#activity === mark.activity) return;
+  async #settle(mark: Mark, quiet = true): Promise<void> {
+    const tab = mark.tab ?? this.#active;
+    if (tab && !this.#closed) {
+      // Inputs that may navigate (quiet) wait one macrotask turn, so a timer(0) the handler queued is reported before
+      // the barrier returns. That turn costs ~12 ms in Chrome, so other inputs use a plain evaluate (~0.3 ms).
+      await (quiet
+        ? tab.session.send('Runtime.evaluate', { expression: BARRIER_EXPR, returnByValue: true, awaitPromise: true })
+        : tab.session.send('Runtime.evaluate', { expression: '0', returnByValue: true })
+      ).catch(() => {});
+    }
+    const unchanged = (): boolean =>
+      this.#activity === mark.activity && this.#tabs.length === mark.tabCount && this.#attaching.size === 0;
+    // A page script can start a navigation from a timer just after the input. The barrier does not see that, so
+    // give it a short quiet window. The window ends at once when a navigation or tab event arrives.
+    if (quiet && unchanged()) await this.#waitActivity(mark.activity, NAV_QUIET_MS);
     if (this.#attaching.size > 0) await Promise.all([...this.#attaching]);
+    if (unchanged()) return;
     const tabs = new Set<Tab>();
     if (mark.tab) tabs.add(mark.tab);
     for (const t of this.#tabs.slice(mark.tabCount)) tabs.add(t);
-    // The first bump can be a navigation being requested, before its load has started. Give it one more
-    // window to start, so the load is awaited instead of returning while the page is still on the old URL.
-    if (mark.tab && !mark.tab.loading) await this.#waitActivity(this.#activity, NAV_WINDOW_MS);
+    // The page requested a navigation, but its load has not started yet. Give it one more window to start, so the
+    // load is awaited instead of returning while the page is still on the old URL. Only a requested navigation
+    // counts: a new tab (popup) or any other activity does not start one on this tab, and waiting for it cost 50 ms.
+    // Not when a load already started (and maybe finished) since the input: then the wait below is the right one.
+    if (mark.tab && !mark.tab.loading && mark.tab.navs !== mark.navs && mark.tab.loads === mark.loads) {
+      await this.#waitActivity(this.#activity, NAV_WINDOW_MS);
+    }
     await Promise.all([...tabs].map((t) => this.#waitLoad(t, LOAD_TIMEOUT_MS)));
   }
 
@@ -835,11 +1225,18 @@ export class Box extends EventEmitter {
     let r: any;
     if (!secret) {
       const argSrc = args.map((x) => (x === undefined ? 'undefined' : JSON.stringify(x))).join(', ');
-      r = await session.send('Runtime.evaluate', {
-        expression: `(window.__samen||(${SNAPSHOT_SCRIPT})).${method}(${argSrc})`,
-        returnByValue: true,
-        awaitPromise: true,
-      });
+      // Short expression: the engine is installed in every document (SNAPSHOT_STATEMENT). Only when it is missing
+      // (null here) is the full source sent, once, and the call retried. Sending the source on every call cost
+      // a parse of ~25 KB each time.
+      const call = `(window.__samen ? Promise.resolve(window.__samen.${method}(${argSrc})).then((v) => ({ v })) : null)`;
+      r = await session.send('Runtime.evaluate', { expression: call, returnByValue: true, awaitPromise: true });
+      if (r.exceptionDetails) throw new Error(exceptionMessage(r.exceptionDetails));
+      if (r.result?.value === null || r.result?.value === undefined) {
+        await this.#installEngine(session);
+        r = await session.send('Runtime.evaluate', { expression: call, returnByValue: true, awaitPromise: true });
+      }
+      if (r.exceptionDetails) throw new Error(exceptionMessage(r.exceptionDetails));
+      return r.result?.value?.v;
     } else {
       const w: any = await session.send('Runtime.evaluate', { expression: 'window' });
       r = await session.send('Runtime.callFunctionOn', {
@@ -852,6 +1249,11 @@ export class Box extends EventEmitter {
     }
     if (r.exceptionDetails) throw new Error(exceptionMessage(r.exceptionDetails));
     return r.result?.value;
+  }
+
+  /** Install the in-page engine into the current document. Normally it is already there (SNAPSHOT_STATEMENT). */
+  async #installEngine(session: CDPSession): Promise<void> {
+    await session.send('Runtime.evaluate', { expression: SNAPSHOT_SCRIPT, returnByValue: true });
   }
 
   #target(a: TargetArgs): number | string {
@@ -883,10 +1285,15 @@ export class Box extends EventEmitter {
 
   /** Dispatch by action name, time it, log it, and append a snapshot when args.snapshot === true. */
   async run(name: string, args: Record<string, any> = {}): Promise<any> {
+    // Direct input bypasses everything below: no busy status, no log, no lastAction, no snapshot, no nav wait.
+    if (name === 'input') return this.#input(args as InputArgs);
     if (this.#closed) throw new Error(`Can is closed (${this.#closeReason ?? 'unknown reason'})`);
     const a = args ?? {};
-    this.#setStatus('busy');
     const t0 = performance.now();
+    // Most actions finish in a few ms, so 'busy' is only announced for an action that is still running after
+    // BUSY_SHOW_MS. A fast action emits one update, at the end, instead of busy and then idle.
+    this.#status = 'busy';
+    const busyTimer = setTimeout(() => this.#emitUpdated(), BUSY_SHOW_MS);
     let ok = false;
     let errMsg: string | undefined;
     try {
@@ -901,9 +1308,10 @@ export class Box extends EventEmitter {
       errMsg = err instanceof Error ? err.message : String(err);
       throw err;
     } finally {
+      clearTimeout(busyTimer);
       const ms = Math.round((performance.now() - t0) * 10) / 10;
       this.#lastAction = { name, ms, at: new Date().toISOString(), ok };
-      if (!this.#closed) this.#setStatus(ok ? 'idle' : 'error');
+      if (!this.#closed) this.#status = ok ? 'idle' : 'error';
       const log: ActionLog = errMsg === undefined ? { action: name, ms, ok } : { action: name, ms, ok, error: errMsg };
       this.emit('log', log);
       this.#emitUpdated();
@@ -948,6 +1356,59 @@ export class Box extends EventEmitter {
         return this.login(a);
       default:
         throw new Error(`Unknown action "${name}"`);
+    }
+  }
+
+  /**
+   * Forward one pointer, key or text event to the active tab. Commands run in order through a single queue, so
+   * a key never overtakes an earlier click. Consecutive mouse moves that have not been sent yet are merged,
+   * so a fast pointer stream does not build up a backlog. Resolves when Chrome has handled the command.
+   */
+  #input(a: InputArgs): Promise<{ ok: true }> {
+    if (this.#closed) return Promise.reject(new Error(`Can is closed (${this.#closeReason ?? 'unknown reason'})`));
+    const session = this.#requireTab().session;
+    let job: Pick<InputJob, 'method' | 'params' | 'move'>;
+    if (a.kind === 'mouse') {
+      job = mouseJob(a);
+    } else if (a.kind === 'key') {
+      job = keyJob(a);
+    } else if (a.kind === 'text') {
+      if (typeof a.text !== 'string') throw new Error('Invalid input: text must be a string');
+      job = { method: 'Input.insertText', params: { text: a.text }, move: false };
+    } else {
+      throw new Error(`Invalid input kind "${(a as { kind?: unknown }).kind}"`);
+    }
+    return new Promise<{ ok: true }>((resolve, reject) => {
+      const waiter = { resolve: () => resolve({ ok: true }), reject };
+      const last = this.#inputQueue[this.#inputQueue.length - 1];
+      if (job.move && last?.move) {
+        // Not sent yet: the newest position replaces it, and this caller waits for that send too.
+        last.params = job.params;
+        last.session = session;
+        last.waiters.push(waiter);
+      } else {
+        this.#inputQueue.push({ ...job, session, waiters: [waiter] });
+      }
+      void this.#drainInput();
+    });
+  }
+
+  async #drainInput(): Promise<void> {
+    if (this.#inputDraining) return;
+    this.#inputDraining = true;
+    try {
+      let job: InputJob | undefined;
+      while ((job = this.#inputQueue.shift())) {
+        const cur = job;
+        try {
+          await cur.session.send(cur.method, cur.params);
+          for (const w of cur.waiters) w.resolve();
+        } catch (err) {
+          for (const w of cur.waiters) w.reject(err);
+        }
+      }
+    } finally {
+      this.#inputDraining = false;
     }
   }
 
@@ -1018,16 +1479,23 @@ export class Box extends EventEmitter {
     if (!p) throw new Error(`No element matches ${describeTarget(target)}`);
     const tab = this.#requireTab();
     const mark = this.#mark();
+    // A click on a link or a form control can start a navigation from its default action, which may not have
+    // started when the input answers. Those clicks keep the short quiet window. Other clicks only need the
+    // barrier: a navigation their handlers start synchronously is already reported by then.
+    const quiet = p.nav === true;
     if (button === 'left' && (p.covered || p.offscreen)) {
       const ok = await this.#js('jsClick', [target]);
       if (!ok) throw new Error(`No element matches ${describeTarget(target)}`);
-      await this.#settle(mark);
+      await this.#settle(mark, quiet);
       return { clicked: true, method: 'js' };
     }
     const s = tab.session;
     const mask = BUTTON_MASK[button] ?? 1;
+    // The move is sent first but not awaited. Its answer waits for a frame when the hovered element changes (~16 ms
+    // measured on a fresh button), and the press behind it does not need that answer. Commands on one pipe are
+    // handled in order, so the press still lands on the element the move pointed at.
+    s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }).catch(() => {});
     await Promise.all([
-      s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }),
       s.send('Input.dispatchMouseEvent', {
         type: 'mousePressed',
         x: p.x,
@@ -1045,20 +1513,42 @@ export class Box extends EventEmitter {
         clickCount,
       }),
     ]);
-    await this.#settle(mark);
+    await this.#settle(mark, quiet);
     return { clicked: true, method: 'mouse' };
+  }
+
+  /**
+   * Focus the field (select its text when clearing), then insert `text`. The two commands are sent one after the
+   * other: Input.insertText is routed as an input event, which Chrome can handle before a Runtime.evaluate queued
+   * right before it, so pipelining them lost text (measured: 18 of 20 inserts missed the field). The focus step checks
+   * that the field really took focus, and nothing is inserted unless it did.
+   */
+  async #focusAndInsert(target: number | string, clear: boolean, text: string): Promise<void> {
+    const session = this.#requireTab().session;
+    const expr = `(() => { const S = window.__samen; return S ? S.prepareTyping(${JSON.stringify(target)}, ${clear}) : null; })()`;
+    const prep: any = await session.send('Runtime.evaluate', { expression: expr, returnByValue: true });
+    if (prep.exceptionDetails) throw new Error(exceptionMessage(prep.exceptionDetails));
+    const state = prep.result?.value;
+    if (state === null || state === undefined) {
+      // Engine not installed in this document. Install it and run the focus step once more.
+      await this.#installEngine(session);
+      return this.#focusAndInsert(target, clear, text);
+    }
+    if (state === 'missing') throw new Error(`No element matches ${describeTarget(target)}`);
+    if (state === 'unfocusable') throw new Error(`${describeTarget(target)} cannot take keyboard input`);
+    await session.send('Input.insertText', { text });
   }
 
   async type(a: TargetArgs & { text: string; clear?: boolean; submit?: boolean }): Promise<{ typed: number; submitted: boolean }> {
     const target = this.#target(a);
     const clear = a.clear ?? true;
     const text = a.text ?? '';
-    const ok = await this.#js('prepareInput', [target, clear]);
-    if (!ok) throw new Error(`No element matches ${describeTarget(target)}`);
     if (text) {
-      await this.#requireTab().session.send('Input.insertText', { text });
-    } else if (clear) {
-      await this.#js('fill', [target, '']);
+      await this.#focusAndInsert(target, clear, text);
+    } else {
+      const ok = await this.#js('prepareInput', [target, clear]);
+      if (!ok) throw new Error(`No element matches ${describeTarget(target)}`);
+      if (clear) await this.#js('fill', [target, '']);
     }
     if (a.submit) {
       const mark = this.#mark();
@@ -1123,30 +1613,36 @@ export class Box extends EventEmitter {
    * Expressions that really are async are still awaited.
    */
   async evaluate(a: { expression: string }): Promise<unknown> {
-    const session = this.#requireTab().session;
-    const overridden = await this.#instantScrollOn(session);
+    const tab = this.#requireTab();
+    const session = tab.session;
+    // Smooth-scroll pages only. The probe (see INSTANT_SCROLL_ON) is sent ahead of the expression on the same ordered
+    // session, so it runs first and its answer arrives first: no extra round trip. Pages known not to be smooth get
+    // the expression alone. The probe runs once per document (tab.smooth is reset on navigation).
+    if (tab.smooth === null) {
+      session
+        .send('Runtime.evaluate', { expression: INSTANT_SCROLL_ON, returnByValue: true })
+        .then((p: any) => {
+          const v = p?.result?.value;
+          tab.smooth = v === 1 || v === 2;
+        }, () => {
+          tab.smooth = false;
+        });
+    }
+    const smooth = tab.smooth === true;
+    if (smooth) session.send('Runtime.evaluate', { expression: INSTANT_SCROLL_ON, returnByValue: true }).catch(() => {});
+    let r: any;
     try {
-      const r: any = await session.send('Runtime.evaluate', {
+      r = await session.send('Runtime.evaluate', {
         expression: a.expression,
         returnByValue: true,
         awaitPromise: true,
         userGesture: true,
       });
-      if (r.exceptionDetails) throw new Error(exceptionMessage(r.exceptionDetails));
-      return r.result?.value ?? null;
     } finally {
-      if (overridden) await this.#instantScrollOff(session);
+      if (tab.smooth === true) session.send('Runtime.evaluate', { expression: INSTANT_SCROLL_OFF, returnByValue: true }).catch(() => {});
     }
-  }
-
-  /** Adds the instant-scroll style. Returns true when this call added it, so the caller removes it again. */
-  async #instantScrollOn(session: CDPSession): Promise<boolean> {
-    const r: any = await session.send('Runtime.evaluate', { expression: INSTANT_SCROLL_ON, returnByValue: true });
-    return r.result?.value === true;
-  }
-
-  async #instantScrollOff(session: CDPSession): Promise<void> {
-    await session.send('Runtime.evaluate', { expression: INSTANT_SCROLL_OFF, returnByValue: true }).catch(() => {});
+    if (r.exceptionDetails) throw new Error(exceptionMessage(r.exceptionDetails));
+    return r.result?.value ?? null;
   }
 
   async screenshot(a: { quality?: number; fullPage?: boolean } = {}): Promise<{ data: string; mime: 'image/jpeg' }> {
@@ -1264,7 +1760,8 @@ export class Box extends EventEmitter {
     const tab = this.#tabs[a.index];
     if (!tab) throw new Error(`No tab at index ${a.index}`);
     this.#setActive(tab);
-    await tab.session.send('Page.bringToFront').catch(() => {});
+    // Not awaited: the active tab is already set, and later commands on this session are handled after it anyway.
+    tab.session.send('Page.bringToFront').catch(() => {});
     return { index: a.index, title: tab.title, url: tab.url };
   }
 

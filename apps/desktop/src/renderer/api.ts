@@ -1,5 +1,5 @@
 import { createMockApi } from './mock';
-import type { ActionLogEntry, ActionResult, Box, CredentialInput, CredentialRedacted, DaemonInfo, McpConfig, ProfileInfo, SamenApi, SamenEvent, Settings } from './shared';
+import type { ActionLogEntry, ActionResult, App, Box, ChromeProfile, ChromeProfileList, CredentialInput, CredentialRedacted, DaemonInfo, McpConfig, ProfileInfo, SamenApi, SamenEvent, Settings } from './shared';
 
 export * from './shared';
 
@@ -7,7 +7,7 @@ declare global {
   interface Window {
     samen?: SamenApi;
     __samenDebug?: {
-      open(view: 'settings' | 'settings-bottom' | 'focus' | 'hover' | 'empty'): void;
+      open(view: 'settings' | 'settings-bottom' | 'focus' | 'hover' | 'empty' | 'install' | 'appmenu'): void;
       hover(index: number | null): void;
     };
   }
@@ -28,9 +28,18 @@ function unavailableApi(): SamenApi {
   const fail = (): Promise<never> => Promise.reject(new Error('The Samen bridge is not available in this window.'));
   const api: SamenApi = {
     listBoxes: fail as () => Promise<Box[]>,
-    createBox: fail as (o: { name?: string; profile?: string }) => Promise<Box>,
+    createBox: fail as (o: { name?: string; profile?: string; chromeProfile?: string }) => Promise<Box>,
     closeBox: fail as (id: string) => Promise<void>,
     action: fail as (id: string, action: string, args?: Record<string, unknown>) => Promise<ActionResult>,
+    input: () => {},
+    listApps: fail as () => Promise<App[]>,
+    installApp: fail as (url: string) => Promise<App>,
+    updateApp: fail as (id: string, p: { name?: string; persist?: boolean }) => Promise<App>,
+    removeApp: fail as (id: string) => Promise<void>,
+    launchApp: fail as (id: string) => Promise<Box>,
+    openAppInCan: fail as (canId: string, appId: string) => Promise<Box>,
+    exitAppMode: fail as (canId: string) => Promise<Box>,
+    getAppIcon: fail as (id: string) => Promise<string | null>,
     getSettings: fail as () => Promise<Settings>,
     updateSettings: fail as (p: Partial<Settings>) => Promise<Settings>,
     listCredentials: fail as () => Promise<CredentialRedacted[]>,
@@ -39,6 +48,9 @@ function unavailableApi(): SamenApi {
     deleteCredential: fail as (id: string) => Promise<void>,
     listProfiles: fail as () => Promise<ProfileInfo[]>,
     deleteProfile: fail as (name: string) => Promise<void>,
+    listChromeProfiles: fail as () => Promise<ChromeProfileList>,
+    importChromeProfile: fail as (dir: string) => Promise<ChromeProfile>,
+    removeChromeProfile: fail as (dir: string) => Promise<void>,
     subscribeFrames: () => {},
     unsubscribeFrames: () => {},
     onEvent: (_cb: (e: SamenEvent) => void) => () => {},

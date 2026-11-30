@@ -10,6 +10,8 @@ export interface LaunchChromeOptions {
   height?: number;
   extraArgs?: string[];
   executablePath?: string;
+  /** Keep Chrome extensions enabled (a can that starts from a real profile). Default false: --disable-extensions. */
+  extensions?: boolean;
 }
 
 export interface ChromeProcess {
@@ -60,6 +62,7 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromePro
     height = 800,
     extraArgs = [],
     executablePath,
+    extensions = false,
   } = opts;
 
   const exe = executablePath ?? findChrome();
@@ -71,11 +74,16 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromePro
     '--no-default-browser-check',
     '--disable-background-networking',
     '--disable-sync',
-    '--disable-extensions',
+    ...(extensions ? [] : ['--disable-extensions']),
     '--disable-features=Translate,MediaRouter,OptimizationHints',
     '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows',
     '--disable-background-timer-throttling',
+    // Built-in component extensions with background pages each get their own renderer (~70 MB per can, 3 extra
+    // renderers measured). Samen never uses them. User-installed extensions (Chrome-profile cans) are not affected.
+    '--disable-component-extensions-with-background-pages',
+    // Page.captureScreenshot uses the new surface path: ~10 ms less per capture, measured right after load.
+    '--enable-features=CDPScreenshotNewSurface',
     // Software compositing. With the GPU compositor, Page.captureScreenshot (fromSurface:true) on a page
     // that is not animating waits ~1 s for a frame that never comes; software compositing answers in ~30-60 ms.
     '--disable-gpu-compositing',

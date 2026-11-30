@@ -42,7 +42,7 @@ Action results are text: the first line is `ok <action> <ms>ms` or `error: <mess
 
 | Tool | Arguments | Notes |
 |---|---|---|
-| `can_create` | `name?`, `profile?` | Opens an isolated can. `profile` reuses saved state only if profile saving is enabled in Samen settings. Returns can info JSON. |
+| `can_create` | `name?`, `profile?`, `chrome_profile?` | Opens an isolated can. `profile` reuses saved state only if profile saving is enabled in Samen settings. `chrome_profile` starts the can from the user's imported Chrome profile (logged-in sessions, extensions); see `chrome_profiles_list`. Without either, the default for new cans applies (Settings, Your Chrome). Returns can info JSON, with `chromeProfile` set for such cans. |
 | `can_list` | none | Lists open cans. |
 | `can_close` | `can_id` | Closes a can. |
 | `navigate` | `can_id`, `url`, `wait_until?` (`load`, `domcontentloaded`, `none`), `snapshot?` (default true) | Loads a URL. |
@@ -63,3 +63,17 @@ Action results are text: the first line is `ok <action> <ms>ms` or `error: <mess
 | `tab_switch` | `can_id`, `index` | Activates a tab. |
 | `login` | `can_id`, `credential_id?`, `snapshot?` (default true) | Signs in with a credential stored in Samen for the current site. The password is never returned. |
 | `credentials_list` | none | Lists stored credentials (id, site, label, username). Passwords are never returned. |
+| `chrome_profiles_list` | none | Lists the user's Chrome profiles: `chrome_profile` (the value for `can_create`), `name`, `imported`, `importedAt`, `inUse` and `skipped` (files Chrome held open, e.g. cookies while Chrome runs). Shows no emails, cookies or other profile data. |
+
+### Apps (PWAs)
+
+Installed web apps. Launching one opens a can with the app's own profile. Use the returned can `id` with the can tools above.
+
+| Tool | Arguments | Notes |
+|---|---|---|
+| `app_list` | none | Lists installed apps with `id`, `name`, `startUrl`, `runningCanId` (the app's own can, null when not running), and `openCanIds` (every can running it). |
+| `app_install` | `url` | Installs a web app from its page URL. Returns the app. A start URL that is already installed returns the existing app. |
+| `app_launch` | `app_id` | Opens the app in a new can with the app's own saved data and returns can info. If the app is already running, returns its existing can. |
+| `app_open` | `can_id`, `app_id?` or `url?` | Runs an installed app (or a web app `url`, installed first if needed) inside an existing can, as an installed app: standalone display, no install prompt. The can keeps its own profile. Returns can info. Use `app_launch` for a fresh can with the app's data. |
+| `app_close` | `can_id` | Returns the can from app mode to normal browsing (undoes `app_open`). The can stays open. Returns can info. |
+| `app_remove` | `app_id` | Closes the app's own can, returns other cans running it to normal browsing, deletes its saved profile, and uninstalls it. |

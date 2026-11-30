@@ -19,9 +19,9 @@
 
 /* ---------------------------------------------------------------- tokens */
 :root {
-  /* dealt palette (dark) */
-  --bg: #18191b;
-  --surface: #222427;
+  /* dealt palette (dark), taken down to near black: the graphite deal's hue, almost no light */
+  --bg: #060607;
+  --surface: #101012;
   --ink: #eff0f1;
   --muted: #9c9ea3;
   --accent: #ff4a1f;
@@ -30,10 +30,10 @@
   --action-ink: #18191b;
 
   /* derived from the deal */
-  --deep: #131416;                                   /* the focus stage, under the page */
-  --raised: #1d1e21;                                 /* sheets and the thumbnail well */
-  --line: color-mix(in oklab, var(--ink) 8%, transparent);
-  --line-strong: color-mix(in oklab, var(--ink) 16%, transparent);
+  --deep: #020203;                                   /* the focus stage, under the page */
+  --raised: #0b0b0d;                                 /* sheets and the thumbnail well */
+  --line: color-mix(in oklab, var(--ink) 9%, transparent);
+  --line-strong: color-mix(in oklab, var(--ink) 17%, transparent);
   --hover: color-mix(in oklab, var(--ink) 6%, transparent);
   --glass: color-mix(in oklab, var(--bg) 78%, transparent);
   --dots: color-mix(in oklab, var(--ink) 7%, transparent);
@@ -180,7 +180,10 @@ html[data-platform="win32"], html[data-platform="linux"] {
   user-select: none;
 }
 /* the mark: a full stop in the signal colour */
-.wordmark::after { content: "."; color: var(--accent); }
+/* the logo: the dealt "dots" mark beside the name; the orange square is the can at work */
+.logo { display: inline-flex; align-items: center; gap: 9px; user-select: none; }
+.mark { width: 20px; height: 20px; flex: none; fill: var(--ink); }
+.mark__at-work { fill: var(--accent); }
 
 .count {
   font: 400 var(--t-label)/1 var(--font-mono);
@@ -389,6 +392,13 @@ html[data-platform="win32"], html[data-platform="linux"] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.card-app {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--r-sm);
+  object-fit: cover;
+}
 .card-host {
   margin-left: auto;
   min-width: 0;
@@ -422,6 +432,133 @@ html[data-platform="win32"], html[data-platform="linux"] {
 [data-status="error"] > .dot, [data-status="error"] .card-foot > .dot { background: var(--danger); }
 [data-status="starting"] > .dot, [data-status="starting"] .card-foot > .dot { animation: blink 1s steps(2, jump-none) infinite; }
 @keyframes blink { 50% { opacity: .25; } }
+
+/* ---------------------------------------------------------------- apps dock */
+/* One quiet row of installed apps above the cans, left-aligned to the grid's edge. */
+.dock {
+  padding: 4px 0 26px;
+  margin-bottom: calc(var(--gap) + 8px);
+  border-bottom: 1px solid var(--line);
+}
+.dock-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px 12px; }
+.app { position: relative; width: 88px; flex: none; }
+.app-open {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+.app-open:focus-visible { outline-offset: 4px; }
+.app-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  transition: transform 220ms var(--ease), border-color 220ms var(--ease), box-shadow 220ms var(--ease);
+}
+.app-icon img { display: block; width: 100%; height: 100%; border-radius: calc(var(--r-lg) - 1px); object-fit: cover; }
+.app-letter { font: 500 20px/1 var(--font-text); color: var(--muted); }
+/* a running app: the signal dot sits on the icon's corner, ringed in the page colour */
+.app-live {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.app:hover .app-icon, .app:focus-within .app-icon {
+  transform: translateY(-2px);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-lift);
+}
+.app-name {
+  display: block;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: var(--t-label);
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color var(--dur) var(--ease);
+}
+.app-open:hover .app-name, .app-open:focus-visible .app-name { color: var(--ink); }
+/* the add tile: the same tile, with a plus where the icon would be */
+.app--add .app-icon { background: none; box-shadow: none; border-color: var(--line-strong); color: var(--muted); }
+.app--add .app-icon .ico { width: 20px; height: 20px; }
+.app--add:hover .app-icon, .app--add:focus-within .app-icon { box-shadow: none; }
+.app--add:hover .app-icon .ico, .app--add:focus-within .app-icon .ico { color: var(--ink); }
+/* options: a dark chip on the icon's corner, shown on hover like the card's close button */
+.app-more {
+  position: absolute;
+  top: 4px;
+  left: 26px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid color-mix(in oklab, #fff 12%, transparent);
+  border-radius: var(--r-sm);
+  background: rgb(19 20 22 / .72);
+  color: #eff0f1;
+  -webkit-backdrop-filter: blur(10px) saturate(1.2);
+          backdrop-filter: blur(10px) saturate(1.2);
+  opacity: 0;
+  transition: opacity 160ms var(--ease), background-color 140ms var(--ease);
+}
+.app-more .ico { width: 14px; height: 14px; }
+.app-more:hover { background: var(--raised); }
+.app:hover .app-more, .app:focus-within .app-more { opacity: 1; }
+.app-menu {
+  position: absolute;
+  top: 96px;
+  left: 0;
+  z-index: 6;
+  width: 216px;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-lift);
+  animation: enter 180ms var(--ease) both;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--ink);
+  font-size: var(--t-small);
+  text-align: left;
+  transition: background-color var(--dur) var(--ease);
+}
+.menu-item:hover { background: var(--hover); }
+.menu-item--danger { color: var(--danger); }
+.menu-state { color: var(--muted); font: 400 var(--t-label)/1 var(--font-mono); }
+.app-menu .confirm-text { margin: 6px 6px 10px; }
+.app-menu .row-actions { justify-content: flex-end; padding: 0 4px 4px; }
 
 /* ---------------------------------------------------------------- empty */
 .grid-empty {
@@ -545,6 +682,10 @@ body.is-focus .bar { visibility: hidden; }
   transition: opacity 260ms var(--ease);
 }
 .stage-frame img.is-live { opacity: 1; }
+/* the page takes the pointer as the default arrow; the frame gets the signal edge while it takes keys */
+.stage-frame { cursor: default; }
+.stage-frame:focus { outline: none; }
+.stage-frame.is-active { border-color: color-mix(in oklab, var(--accent) 55%, transparent); }
 
 .focus-bar {
   position: absolute;
@@ -582,7 +723,15 @@ body.is-focus .bar { visibility: hidden; }
   border-right: 1px solid var(--line);
   height: 20px;
 }
+.focus-app {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--r-sm);
+  object-fit: cover;
+}
 .focus-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.focus-chrome { flex: none; font: 400 var(--t-label)/1 var(--font-mono); color: var(--muted); white-space: nowrap; }
 .focus-url {
   flex: 1;
   min-width: 0;
@@ -715,6 +864,7 @@ html[data-theme="light"] .scrim { background: rgb(24 25 27 / .22); }
 }
 .empty-note { margin: 0; padding: 14px 0 0; color: var(--muted); font-size: var(--t-small); border-top: 1px solid var(--line); }
 .rows > .row:last-child { border-bottom: 0; }
+.chrome-note { margin: 6px 0 0; font-size: var(--t-label); line-height: 1.5; }
 
 /* switches: square-shouldered, like the rest */
 .switch-row {
@@ -816,6 +966,9 @@ html[data-theme="light"] .switch-row[aria-checked="true"] .knob { background: #f
   animation: enter 220ms var(--ease) both;
 }
 .cred-form .field input { background: var(--raised); }
+/* install sheet: the first field sits under the header's own hairline, with no second rule */
+.install-field .field { border-top: 0; padding-top: 0; }
+.install-field .field input:focus:not(:focus-visible) { border-color: var(--line-strong); box-shadow: none; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 14px; }
 .form-grid > .field:first-child, .form-grid > .field:nth-child(5) { grid-column: 1 / -1; }
 .advanced { margin-top: 16px; display: grid; gap: 12px; }

@@ -139,15 +139,29 @@ server.registerTool(
   {
     description:
       'Open a new isolated browser can and return its info (including id). Use the id as can_id in all other tools. ' +
-      '`profile` reuses saved cookies and logins only if the user enabled profile saving in Samen settings.',
+      '`profile` reuses saved cookies and logins only if the user enabled profile saving in Samen settings. ' +
+      '`chrome_profile` starts the can from the user\'s imported Chrome profile (logged-in sessions, extensions).',
     inputSchema: {
       name: z.string().optional().describe('Human-readable name for the can.'),
       profile: z.string().optional().describe('Saved profile name to reuse (needs profile saving enabled).'),
+      chrome_profile: z
+        .string()
+        .optional()
+        .describe(
+          "Start from the user's imported Chrome profile (logged-in sessions, extensions); see chrome_profiles_list. " +
+            'Default: the profile set as the default for new cans in Samen settings, if any.',
+        ),
     },
   },
-  (args) =>
+  ({ name, profile, chrome_profile }) =>
     tool(async () => {
-      const info = await withDaemon((c) => c.createBox(stripUndefined(args) as { name?: string; profile?: string }));
+      const info = await withDaemon((c) =>
+        c.createBox(stripUndefined({ name, profile, chromeProfile: chrome_profile }) as {
+          name?: string;
+          profile?: string;
+          chromeProfile?: string;
+        }),
+      );
       return textResult(JSON.stringify(info));
     }),
 );
@@ -436,6 +450,132 @@ server.registerTool(
     tool(async () => {
       const creds = await withDaemon((c) => c.listCredentials());
       return textResult(JSON.stringify(creds));
+    }),
+);
+
+server.registerTool(
+  'chrome_profiles_list',
+  {
+    description:
+      "List the user's Chrome profiles and which are imported into Samen. An imported profile can be given to " +
+      "can_create as chrome_profile. Shows names and import state only, never cookies or other secrets.",
+    inputSchema: {},
+  },
+  () =>
+    tool(async () => {
+      const { available, profiles } = await withDaemon((c) => c.listChromeProfiles());
+      const out = {
+        chromeInstalled: available,
+        profiles: profiles.map((p) => ({
+          chrome_profile: p.dir,
+          name: p.name,
+          imported: p.imported,
+          importedAt: p.importedAt,
+          inUse: p.inUse,
+          skipped: p.skipped,
+        })),
+      };
+      return textResult(JSON.stringify(out));
+    }),
+);
+
+// ------------------------------------------------------------------ apps
+
+const appId = z.string().min(1).describe('App id from app_list or app_install, e.g. "a-3f9q".');
+
+server.registerTool(
+  'app_list',
+  {
+    description:
+      'List installed apps (PWAs) with id, name, startUrl, runningCanId (its dedicated can from app_launch, or null), ' +
+      'and openCanIds (every can running it, including cans from app_open).',
+    inputSchema: {},
+  },
+  () =>
+    tool(async () => {
+      const apps = await withDaemon((c) => c.listApps());
+      return textResult(JSON.stringify(apps));
+    }),
+);
+
+server.registerTool(
+  'app_install',
+  {
+    description:
+      'Install a web app from its page URL. Reads the PWA manifest when there is one, otherwise uses the page title and icon. ' +
+      'Installing the same start URL again returns the existing app.',
+    inputSchema: { url: z.string().min(1).describe('Page URL of the app, e.g. "https://squoosh.app".') },
+  },
+  ({ url }) =>
+    tool(async () => {
+      const app = await withDaemon((c) => c.installApp(url));
+      return textResult(JSON.stringify(app));
+    }),
+);
+
+server.registerTool(
+  'app_launch',
+  {
+    description:
+      'Open an installed app in a new can and return the can info. Use its id as can_id. ' +
+      'If the app is already running, returns its existing can.',
+    inputSchema: { app_id: appId },
+  },
+  ({ app_id }) =>
+    tool(async () => {
+      const info = await withDaemon((c) => c.launchApp(app_id));
+      return textResult(JSON.stringify(info));
+    }),
+);
+
+server.registerTool(
+  'app_open',
+  {
+    description:
+      'Run an installed app (or any web app URL, installed on the fly) inside an existing can, as an installed app: ' +
+      'standalone display, no install prompt. Use app_launch instead for a fresh can with the app\'s own saved data. ' +
+      'Returns the can info. Use app_close to return the can to normal browsing.',
+    inputSchema: {
+      can_id: canId,
+      app_id: appId.optional().describe('Installed app id. Give app_id or url, not both.'),
+      url: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Web app page URL, e.g. "https://squoosh.app". Installed first if no installed app has it.'),
+    },
+  },
+  ({ can_id, app_id, url }) =>
+    tool(async () => {
+      const info = await withDaemon((c) => c.openApp(can_id, { appId: app_id, url }));
+      return textResult(JSON.stringify(info));
+    }),
+);
+
+server.registerTool(
+  'app_close',
+  {
+    description: 'Return a can from app mode to normal browsing (undoes app_open). The can and its tabs stay open.',
+    inputSchema: { can_id: canId },
+  },
+  ({ can_id }) =>
+    tool(async () => {
+      const info = await withDaemon((c) => c.closeApp(can_id));
+      return textResult(JSON.stringify(info));
+    }),
+);
+
+server.registerTool(
+  'app_remove',
+  {
+    description:
+      'Uninstall an app. Closes its running can and deletes its saved profile (login state) if it has one.',
+    inputSchema: { app_id: appId },
+  },
+  ({ app_id }) =>
+    tool(async () => {
+      await withDaemon((c) => c.removeApp(app_id));
+      return textResult(`removed ${app_id}`);
     }),
 );
 

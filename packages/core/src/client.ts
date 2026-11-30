@@ -6,11 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { daemonInfoPath, type DaemonInfo } from './daemon.js';
 import { getDataDir } from './paths.js';
-import type { BoxInfo } from './box.js';
+import type { BoxInfo, InputArgs } from './box.js';
 import type { ActionResult, BoxLogEntry, CreateBoxOptions } from './manager.js';
 import type { Settings, SettingsPatch } from './settings.js';
 import type { CredentialInput, CredentialPatch, Redacted } from './vault.js';
 import type { ProfileInfo } from './profiles.js';
+import type { ChromeProfileInfo, ChromeProfileList } from './chrome-profiles.js';
+import type { AppInfo, AppUpdatePatch } from './apps.js';
 
 const LOCK_STALE_MS = 10_000;
 const RECONNECT_MIN_MS = 250;
@@ -256,6 +258,14 @@ export class DaemonClient extends EventEmitter {
     return this.#request('POST', `/boxes/${encodeURIComponent(id)}/action`, { action, args });
   }
 
+  /**
+   * Forward a pointer, key or text event to a can (the `input` action). Fast path: no status change, no log, no
+   * snapshot. Resolves with `{ ok, result, ms }`; ok:false is returned, not thrown.
+   */
+  input(id: string, args: InputArgs): Promise<ActionResult> {
+    return this.action(id, 'input', args);
+  }
+
   getSettings(): Promise<Settings> {
     return this.#request('GET', '/settings');
   }
@@ -286,6 +296,71 @@ export class DaemonClient extends EventEmitter {
 
   async deleteProfile(name: string): Promise<void> {
     await this.#request('DELETE', `/profiles/${encodeURIComponent(name)}`);
+  }
+
+  /** Your Chrome profiles and their import state. Never includes cookies or other profile contents. */
+  listChromeProfiles(): Promise<ChromeProfileList> {
+    return this.#request('GET', '/chrome-profiles');
+  }
+
+  /** Import (or refresh) a Chrome profile by its directory name, e.g. 'Default'. */
+  importChromeProfile(dir: string): Promise<ChromeProfileInfo> {
+    return this.#request('POST', `/chrome-profiles/${encodeURIComponent(dir)}/import`);
+  }
+
+  /** Remove an imported Chrome profile. Refused while an open can uses it. */
+  async removeChromeProfile(dir: string): Promise<void> {
+    await this.#request('DELETE', `/chrome-profiles/${encodeURIComponent(dir)}`);
+  }
+
+  async listApps(): Promise<AppInfo[]> {
+    return (await this.#request<{ apps: AppInfo[] }>('GET', '/apps')).apps;
+  }
+
+  /** Install an app from a page URL. Installing a start URL that is already installed returns that app. */
+  installApp(url: string): Promise<AppInfo> {
+    return this.#request('POST', '/apps', { url });
+  }
+
+  updateApp(id: string, patch: AppUpdatePatch): Promise<AppInfo> {
+    return this.#request('PUT', `/apps/${encodeURIComponent(id)}`, patch);
+  }
+
+  /** Closes the app's running can first. Deletes its saved profile if one exists and no can uses it. */
+  async removeApp(id: string): Promise<void> {
+    await this.#request('DELETE', `/apps/${encodeURIComponent(id)}`);
+  }
+
+  /** Open the app in a can. If the app already has a running can, returns that can's info instead. */
+  launchApp(id: string): Promise<BoxInfo> {
+    return this.#request('POST', `/apps/${encodeURIComponent(id)}/launch`);
+  }
+
+  /**
+   * Run an installed app in an existing can, as an installed app (see BoxManager.openApp). Give `appId`, or a web app
+   * `url` to install first.
+   */
+  openApp(canId: string, target: { appId?: string; url?: string }): Promise<BoxInfo> {
+    return this.#request('POST', `/boxes/${encodeURIComponent(canId)}/app`, target);
+  }
+
+  /** Return a can from app mode to normal browsing. */
+  closeApp(canId: string): Promise<BoxInfo> {
+    return this.#request('DELETE', `/boxes/${encodeURIComponent(canId)}/app`);
+  }
+
+  /** The app's icon as base64, or null when it has none. */
+  async getAppIcon(id: string): Promise<{ mime: string; data: string } | null> {
+    const res = await fetch(`${this.#endpoint.baseUrl}/apps/${encodeURIComponent(id)}/icon`, {
+      headers: { authorization: `Bearer ${this.#endpoint.token}` },
+    });
+    const text = await res.text();
+    if (res.status === 404) return null;
+    const data = text ? (JSON.parse(text) as { error?: string } & Partial<{ mime: string; data: string }>) : null;
+    if (!res.ok || !data?.mime || typeof data.data !== 'string') {
+      throw new Error(data?.error ?? `GET /apps/${id}/icon failed with HTTP ${res.status}`);
+    }
+    return { mime: data.mime, data: data.data };
   }
 
   /** Ask the daemon to shut down. This client stops reconnecting afterwards. */

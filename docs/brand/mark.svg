@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- The Samen mark alone (24x24), for use on any ground. -->
+  <circle cx="6.5" cy="6.5" r="4.5" fill="currentColor"/>
+  <circle cx="17.5" cy="6.5" r="4.5" fill="currentColor"/>
+  <circle cx="6.5" cy="17.5" r="4.5" fill="currentColor"/>
+  <rect x="13" y="13" width="9" height="9" rx="1.5" fill="#ff4a1f"/>
+</svg>

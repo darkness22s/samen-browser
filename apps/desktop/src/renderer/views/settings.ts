@@ -1,6 +1,13 @@
-import type { CredentialInput, CredentialRedacted, DaemonInfo, McpConfig, ProfileInfo, SamenApi, Settings } from '../api';
+import type { ChromeProfile, CredentialInput, CredentialRedacted, DaemonInfo, McpConfig, ProfileInfo, SamenApi, Settings } from '../api';
 import { ago, bytes, h, icon, mcpBlock } from '../dom';
 import { type ThemeChoice, getTheme, setTheme } from '../theme';
+
+/** What a skipped-files list means to the person, in one muted line. */
+function skippedNote(skipped: string[]): string | null {
+  if (skipped.length === 0) return null;
+  if (skipped.some(f => f.includes('Cookies'))) return 'Logins were not copied because Chrome is open. Close Chrome, then refresh.';
+  return 'Some files were skipped because Chrome had them open. Close Chrome, then refresh.';
+}
 
 const THEME_OPTIONS: Array<[ThemeChoice, string]> = [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']];
 
@@ -74,7 +81,7 @@ function switchRow(
   return row;
 }
 
-function field(opts: {
+export function field(opts: {
   id: string;
   label: string;
   type?: string;
@@ -118,6 +125,12 @@ export class SettingsSheet {
   private settings: Settings | null = null;
   private creds: CredentialRedacted[] = [];
   private profiles: ProfileInfo[] = [];
+  private chrome: ChromeProfile[] = [];
+  private chromeAvailable = true;
+  /** Chrome profiles being imported or refreshed right now (their rows show a loading state). */
+  private readonly chromeBusy = new Set<string>();
+  private chromeError = '';
+  private pendingChrome: string | null = null;
   private form: CredForm | null = null;
   private pendingCred: string | null = null;
   private pendingProfile: string | null = null;
@@ -180,6 +193,8 @@ export class SettingsSheet {
     this.form = null;
     this.pendingCred = null;
     this.pendingProfile = null;
+    this.pendingChrome = null;
+    this.chromeError = '';
     this.sheet.classList.remove('is-open');
     this.el.hidden = true;
     this.returnFocus?.focus?.();
@@ -187,14 +202,17 @@ export class SettingsSheet {
 
   private async reload(): Promise<void> {
     try {
-      const [settings, creds, profiles] = await Promise.all([
+      const [settings, creds, profiles, chrome] = await Promise.all([
         this.api.getSettings(),
         this.api.listCredentials(),
         this.api.listProfiles(),
+        this.api.listChromeProfiles(),
       ]);
       this.settings = settings;
       this.creds = creds;
       this.profiles = profiles;
+      this.chrome = chrome.profiles;
+      this.chromeAvailable = chrome.available;
     } catch (err) {
       this.generalBox.replaceChildren(h('p', { class: 'field-error', role: 'alert' }, errorText(err)));
       return;
@@ -420,7 +438,130 @@ export class SettingsSheet {
     } else {
       parts.push(h('ul', { class: 'rows' }, ...this.profiles.map(p => this.profileRow(p))));
     }
+    parts.push(this.chromeGroup());
     this.profilesBox.replaceChildren(...parts);
+  }
+
+  // ---- your chrome ----------------------------------------------------------
+
+  private chromeGroup(): HTMLElement {
+    const s = this.settings!;
+    const imported = this.chrome.filter(p => p.imported);
+    const kids: Node[] = [
+      h('div', { class: 'sub-sec' },
+        h('h4', { class: 'sub-title' }, 'Your Chrome'),
+        h('p', { class: 'sec-desc' },
+          'Copies of your everyday Chrome profiles, so cans can start with your logins and extensions. Samen only reads Chrome. Your profile is never changed.'),
+      ),
+    ];
+    if (this.chromeError) kids.push(h('p', { class: 'field-error', role: 'alert' }, this.chromeError));
+
+    if (!this.chromeAvailable) {
+      kids.push(h('p', { class: 'empty-note' }, 'No Chrome profiles found on this computer.'));
+      return h('div', { class: 'chrome-group' }, ...kids);
+    }
+    if (this.chrome.length === 0) {
+      kids.push(h('p', { class: 'empty-note' }, 'No Chrome profiles found.'));
+    } else {
+      kids.push(h('ul', { class: 'rows' }, ...this.chrome.map(p => this.chromeRow(p))));
+    }
+
+    // Which copy new cans start from. Clean profile is the default; an explicit profile in a can still wins.
+    const current = s.defaultChromeProfile ?? null;
+    const options: Array<[string | null, string]> = [[null, 'Clean profile'], ...imported.map(p => [p.dir, p.name] as [string, string])];
+    kids.push(h('div', { class: 'theme-row' },
+      h('div', { class: 'switch-text' },
+        h('span', { class: 'row-title' }, 'New cans start from'),
+        h('span', { class: 'row-sub' }, imported.length ? 'Applies to cans opened without a profile.' : 'Import a Chrome profile to use it here.'),
+      ),
+      h('div', { class: 'seg', role: 'group', 'aria-label': 'New cans start from' },
+        ...options.map(([value, label]) => h('button', {
+          type: 'button',
+          class: 'seg-btn',
+          'aria-pressed': (current ?? null) === value ? 'true' : 'false',
+          'data-value': value ?? '',
+          onclick: async () => {
+            if ((this.settings!.defaultChromeProfile ?? null) === value) return;
+            await this.setSetting({ defaultChromeProfile: value });
+            this.renderProfiles();
+          },
+        }, label)),
+      ),
+    ));
+    return h('div', { class: 'chrome-group' }, ...kids);
+  }
+
+  private chromeRow(p: ChromeProfile): HTMLElement {
+    if (this.pendingChrome === p.dir) {
+      return h('li', { class: 'row row--confirm' },
+        h('p', { class: 'confirm-text' }, `Remove the copy of "${p.name}"? Open cans keep theirs. Your Chrome is not changed.`),
+        h('div', { class: 'row-actions' },
+          h('button', { type: 'button', class: 'btn btn--secondary', onclick: () => { this.pendingChrome = null; this.renderProfiles(); } }, 'Cancel'),
+          h('button', { type: 'button', class: 'btn btn--secondary btn--danger', onclick: () => void this.runChrome(p.dir, () => this.api.removeChromeProfile(p.dir)) }, icon('trash'), 'Remove'),
+        ),
+      );
+    }
+    const busy = this.chromeBusy.has(p.dir);
+    const note = !busy && p.imported ? skippedNote(p.skipped) : null;
+    let status: string;
+    if (busy) status = p.imported ? 'Refreshing. This takes a few seconds.' : 'Importing. This takes a few seconds.';
+    else if (p.imported) status = `Imported ${p.importedAt ? ago(p.importedAt) : ''}${p.sizeBytes ? ` · ${bytes(p.sizeBytes)}` : ''}`;
+    else status = 'Not imported';
+
+    return h('li', { class: 'row', 'aria-busy': busy ? 'true' : undefined },
+      h('div', { class: 'row-main' },
+        h('div', { class: 'row-title' }, p.name),
+        p.email ? h('div', { class: 'row-sub mono' }, p.email) : null,
+        h('div', { class: 'row-sub' }, status),
+        note ? h('p', { class: 'sec-desc chrome-note' }, note) : null,
+      ),
+      p.inUse ? h('span', { class: 'badge' }, 'In use') : null,
+      h('div', { class: 'row-actions' },
+        p.imported
+          ? h('button', {
+            type: 'button',
+            class: 'btn btn--secondary',
+            disabled: busy,
+            onclick: () => void this.runChrome(p.dir, () => this.api.importChromeProfile(p.dir)),
+          }, busy ? 'Refreshing…' : 'Refresh')
+          : h('button', {
+            type: 'button',
+            class: 'btn btn--secondary',
+            disabled: busy,
+            onclick: () => void this.runChrome(p.dir, () => this.api.importChromeProfile(p.dir)),
+          }, busy ? 'Importing…' : 'Import'),
+        p.imported
+          ? h('button', {
+            type: 'button',
+            class: 'btn btn--secondary btn--danger',
+            disabled: busy || p.inUse,
+            title: p.inUse ? 'Close the can using this profile first' : 'Remove the copy',
+            onclick: () => { this.pendingChrome = p.dir; this.renderProfiles(); },
+          }, 'Remove')
+          : null,
+      ),
+    );
+  }
+
+  /** One import, refresh or removal: the row shows a loading state, then the list and the default are reloaded. */
+  private async runChrome(dir: string, op: () => Promise<unknown>): Promise<void> {
+    this.pendingChrome = null;
+    this.chromeError = '';
+    this.chromeBusy.add(dir);
+    this.renderProfiles();
+    try {
+      await op();
+      const [list, settings] = await Promise.all([this.api.listChromeProfiles(), this.api.getSettings()]);
+      this.chrome = list.profiles;
+      this.chromeAvailable = list.available;
+      this.settings = settings;
+      this.onChange();
+    } catch (err) {
+      this.chromeError = errorText(err);
+    } finally {
+      this.chromeBusy.delete(dir);
+      this.renderProfiles();
+    }
   }
 
   private profileRow(p: ProfileInfo): HTMLElement {

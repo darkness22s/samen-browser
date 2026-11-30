@@ -44,13 +44,32 @@ export function installSamen(): any {
     SCRIPT: true,
     STYLE: true,
   };
-  const BASE_INTERACTIVE =
-    'a, button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], ' +
-    '[role=checkbox], [role=radio], [role=tab], [role=menuitem], [role=option], [role=switch], ' +
-    '[role=textbox], [role=combobox]';
+  const INTERACTIVE_TAGS: Record<string, true> = { A: true, BUTTON: true, SELECT: true, TEXTAREA: true, SUMMARY: true };
+  const INTERACTIVE_ROLES: Record<string, true> = {
+    button: true,
+    link: true,
+    checkbox: true,
+    radio: true,
+    tab: true,
+    menuitem: true,
+    option: true,
+    switch: true,
+    textbox: true,
+    combobox: true,
+  };
   const HEADING = /^H[1-6]$/;
+  const LABELABLE: Record<string, true> = {
+    BUTTON: true,
+    INPUT: true,
+    SELECT: true,
+    TEXTAREA: true,
+    METER: true,
+    OUTPUT: true,
+    PROGRESS: true,
+  };
 
-  const clean = (s: string): string => (s || '').replace(/\s+/g, ' ').trim();
+  // Empty input (most attribute reads are null) returns before the regex runs.
+  const clean = (s: string): string => (s ? s.replace(/\s+/g, ' ').trim() : '');
   const esc = (s: string): string => s.replace(/"/g, "'");
 
   // Refs are numbered per top-level document, so iframes share one counter with the top frame.
@@ -64,12 +83,21 @@ export function installSamen(): any {
     return S;
   }
 
+  /**
+   * Ref attributes written during one snapshot walk. They are applied after the walk: a setAttribute between two
+   * layout reads makes each later read force a new style or layout pass (measured ~55 ms on a 3k-node page).
+   */
+  let pendingRefs: Array<[any, string]> | null = null;
+  /** label[for] of the document by id, built once per snapshot (see labelOf). */
+  let forLabels: Map<string, any> | null = null;
+
   function refOf(el: any): number {
     const existing = el.getAttribute(ATTR);
     if (existing) return Number(existing);
     const root = rootState();
     root.counter += 1;
-    el.setAttribute(ATTR, String(root.counter));
+    if (pendingRefs) pendingRefs.push([el, String(root.counter)]);
+    else el.setAttribute(ATTR, String(root.counter));
     return root.counter;
   }
 
@@ -80,7 +108,12 @@ export function installSamen(): any {
       return null;
     }
     if (cs.display === 'contents') return cs;
-    if (el.getClientRects().length === 0) return null;
+    // checkVisibility is ~2.5x cheaper than getClientRects on large pages and gives the same answer for a box-less element.
+    if (typeof el.checkVisibility === 'function') {
+      if (!el.checkVisibility()) return null;
+    } else if (el.getClientRects().length === 0) {
+      return null;
+    }
     return cs;
   }
 
@@ -88,8 +121,17 @@ export function installSamen(): any {
     return styleOf(el) !== null;
   }
 
+  /**
+   * Same answer as el.matches(BASE_INTERACTIVE) for HTML elements, without a selector match per element (that match
+   * was the largest cost of the walk on a 3k-node page). Tags and role values are looked up in maps; the type test
+   * uses the element's own (normalised) type.
+   */
   function isInteractive(el: any): boolean {
-    if (el.matches(BASE_INTERACTIVE)) return true;
+    const tag = el.tagName;
+    if (INTERACTIVE_TAGS[tag] === true) return true;
+    if (tag === 'INPUT' && el.type !== 'hidden') return true;
+    const role = el.getAttribute('role');
+    if (role !== null && INTERACTIVE_ROLES[role] === true) return true;
     if (el.hasAttribute('tabindex') && el.tabIndex >= 0) return true;
     const ce = el.getAttribute('contenteditable');
     if (ce !== null && ce !== 'false') return true;
@@ -114,7 +156,8 @@ export function installSamen(): any {
   }
 
   function roleOf(el: any): string {
-    const explicit = clean(el.getAttribute('role') || '').split(' ')[0];
+    const attrRole = el.getAttribute('role');
+    const explicit = attrRole ? clean(attrRole).split(' ')[0] : '';
     if (explicit) return explicit;
     const tag = el.tagName;
     if (tag === 'A') return 'link';
@@ -134,6 +177,33 @@ export function installSamen(): any {
     return 'clickable';
   }
 
+  /**
+   * The first label of a labelable control, the same answer as el.labels[0] for the usual markup (a wrapping label,
+   * or label[for] with the control's id). el.labels scans every label of the document on each read, which cost
+   * ~30 ms on a 3k-node page.
+   */
+  function labelOf(el: any): any {
+    const wrap = el.closest('label');
+    if (wrap) return wrap;
+    if (!el.id) return null;
+    const root = el.getRootNode();
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    if (root !== document) {
+      try {
+        return root.querySelector('label[for="' + String(el.id).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"]');
+      } catch {
+        return null;
+      }
+    }
+    if (!forLabels) {
+      forLabels = new Map();
+      for (const l of document.querySelectorAll('label[for]')) {
+        if (!forLabels.has((l as any).htmlFor)) forLabels.set((l as any).htmlFor, l);
+      }
+    }
+    return forLabels.get(el.id) ?? null;
+  }
+
   function nameOf(el: any): string {
     const al = clean(el.getAttribute('aria-label') || '');
     if (al) return al.slice(0, 80);
@@ -150,9 +220,12 @@ export function installSamen(): any {
         .join(' ');
       if (clean(parts)) return clean(parts).slice(0, 80);
     }
-    if (el.labels && el.labels.length) {
-      const t = labelText(el.labels[0]);
-      if (t) return t.slice(0, 80);
+    if (LABELABLE[el.tagName]) {
+      const lab = labelOf(el);
+      if (lab) {
+        const t = labelText(lab);
+        if (t) return t.slice(0, 80);
+      }
     }
     for (const attr of ['placeholder', 'alt', 'title']) {
       const v = clean(el.getAttribute(attr) || '');
@@ -167,10 +240,11 @@ export function installSamen(): any {
   function hrefOf(el: any): string {
     const h = el.getAttribute('href');
     if (!h) return '';
+    // The anchor's own URL parts (already parsed by Chrome) give the same answer as new URL(h, baseURI), and avoid a
+    // URL parse per link (about 9 ms on a 3k-node page).
     try {
-      const u = new URL(h, el.baseURI);
-      if (u.origin === location.origin && u.origin !== 'null') return (u.pathname + u.search + u.hash).slice(0, 200);
-      return u.href.slice(0, 200);
+      if (el.origin === location.origin && el.origin !== 'null') return (el.pathname + el.search + el.hash).slice(0, 200);
+      return String(el.href).slice(0, 200);
     } catch {
       return h.slice(0, 200);
     }
@@ -204,6 +278,19 @@ export function installSamen(): any {
   }
 
   function snapshot(maxChars: number): string {
+    pendingRefs = [];
+    forLabels = null;
+    try {
+      return snapshotWalk(maxChars);
+    } finally {
+      const batch = pendingRefs;
+      pendingRefs = null;
+      forLabels = null;
+      for (const [el, v] of batch) el.setAttribute(ATTR, v);
+    }
+  }
+
+  function snapshotWalk(maxChars: number): string {
     const out: string[] = [];
     let buf = '';
     let hDepth = 0;
@@ -380,7 +467,9 @@ export function installSamen(): any {
     const offscreen = x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight;
     const hit = deepFromPoint(el.ownerDocument, lx, ly);
     const covered = !hit || !containsDeep(el, hit);
-    return { x, y, covered, offscreen };
+    // True when a click here may start a navigation through its default action: inside a link, a form or a label.
+    const nav = !!el.closest && !!el.closest('a[href], form, label');
+    return { x, y, covered, offscreen, nav };
   }
 
   function viewport(): any {
@@ -412,6 +501,51 @@ export function installSamen(): any {
       }
     }
     return true;
+  }
+
+  /** The focused element, looking through open shadow roots. */
+  function deepActive(): any {
+    let a: any = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  }
+
+  /** Blur whatever has focus, so text inserted next goes nowhere, and return the reason. */
+  function blurActive(reason: string): string {
+    const a: any = document.activeElement;
+    if (a && typeof a.blur === 'function') a.blur();
+    return reason;
+  }
+
+  /**
+   * Focus a field for typing, for the pipelined type action. Returns 'ok', 'missing' or 'unfocusable'. Anything but
+   * 'ok' blurs the page first: the caller sends Input.insertText right behind this call, and it must not reach
+   * whatever element had focus before.
+   */
+  function prepareTyping(target: any, clear: boolean): string {
+    let el: any = null;
+    try {
+      el = resolve(target);
+    } catch {
+      el = null;
+    }
+    if (!el) return blurActive('missing');
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    el.focus();
+    if (deepActive() !== el) return blurActive('unfocusable');
+    if (clear) {
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        el.select();
+      } else if (el.isContentEditable) {
+        const doc = el.ownerDocument;
+        const range = doc.createRange();
+        range.selectNodeContents(el);
+        const sel = doc.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    }
+    return 'ok';
   }
 
   /** Set a value through the native setter and dispatch input + change so frameworks see it. */
@@ -541,6 +675,7 @@ export function installSamen(): any {
     viewport,
     jsClick,
     prepareInput,
+    prepareTyping,
     fill,
     selectOption,
     hasVisible,

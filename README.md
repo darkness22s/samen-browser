@@ -1,3 +1,5 @@
+<img src="apps/desktop/build/icon.svg" alt="Samen logo" width="72" height="72">
+
 # Samen: browser cans for AI agents
 
 ![Samen grid view with live can thumbnails](docs/screenshot.png)
@@ -78,6 +80,31 @@ The MCP server exposes can lifecycle, navigation, snapshots, clicks, typing, key
 ## Browser profiles
 
 Off by default. Turn on "Save browser profiles" in settings (or `persistProfiles`) to keep cookies and logins between sessions. A saved profile is per name and can be used by one open can at a time. Without it, every can uses a temporary profile that is deleted when the can closes.
+
+## Your Chrome profile
+
+A can can start from your everyday Chrome profile instead of a clean one. It keeps your logins, cookies, extensions and settings, and it still runs headless, with no window in the taskbar.
+
+- **Import.** In Settings, Profiles, Your Chrome, click **Import** next to a profile. Samen copies the profile into `<data directory>/chrome/<profile>/` and reads only the Chrome folder. Your Chrome profile is never changed, and Chrome is never pointed at its own folder (Chrome 136+ refuses remote debugging there).
+- **What is copied.** Preferences, cookies, local and session storage, IndexedDB, extensions and their data, bookmarks, history and favicons. **Not** copied: saved passwords, autofill and payment data, caches, crash data and open-tab sessions. Chrome's cookie file is locked while Chrome runs, so those logins are skipped. Settings then says so: close Chrome, then **Refresh**.
+- **Using it.** Agents pass `chrome_profile` to `can_create` (see `chrome_profiles_list`). The first can for an import runs in the import, so its changes stay there. More cans at the same time get a clone of the import, with the first can's cookies copied over. Extensions load in these cans.
+- **Default for new cans.** Settings, Profiles, Your Chrome, **New cans start from** picks **Clean profile** or one of your imported profiles. Cans opened without a profile (from the desktop or by an agent without `profile` or `chrome_profile`) then start from it. An explicit profile always wins. App cans keep their own profile.
+- **Refresh and remove.** **Refresh** replaces the copy with a new one. **Remove** deletes it (cans that are open keep theirs). Both are refused while a can uses the copy.
+
+Import is a copy, so changes Chrome makes after the import do not appear in cans until you refresh.
+
+## Apps (PWAs)
+
+An app is a web page you install by URL, usually a Progressive Web App. Samen reads the page's manifest for the name, start URL, scope, colors and the best icon. A page without a manifest installs too, using its title and icon link (or `/favicon.ico`). Launching an app opens its start URL in a new can.
+
+- Install, list, rename, launch and remove apps from the desktop app or with the `app_*` MCP tools.
+- Installing the same start URL twice returns the existing app.
+- Each app has its own profile, `app-<id>`, and keeps its logins and service worker between launches when **Keep login** is on (the default). This applies even when "Save browser profiles" is off, because installing an app is your explicit opt-in for that app. Turn Keep login off for a temporary profile.
+- Launching an app that is already running returns its can instead of opening a second one.
+- Removing an app closes its can and deletes its saved profile. Icons and metadata live in `apps.json` and `apps/<id>/` in the data directory.
+- Only http and https URLs are accepted. Installing reads the page, its manifest and one icon, each with a 10 s timeout.
+
+**Run an app in an existing can.** Any can can run an installed app as an installed app: standalone display and no install prompt, on its own profile. In the desktop app, the app's options menu (⋯) has **Open in a can** with the open cans. Agents use `app_open` with a `can_id` and either an `app_id` or a web app `url` (installed first if needed). Undo it with **Exit app** in the can's toolbar, or `app_close`. The can and its tabs stay open. App mode ends only when you exit it or close the can. Leaving the app's scope does not end it.
 
 ## Data directory
 

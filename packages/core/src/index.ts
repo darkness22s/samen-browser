@@ -9,10 +9,18 @@ export {
   type Redacted,
 } from './vault.js';
 export { ProfileStore, sanitize, type ProfileInfo } from './profiles.js';
+export {
+  ChromeProfiles,
+  chromeUserDataDir,
+  type ChromeProfileInfo,
+  type ChromeProfileList,
+} from './chrome-profiles.js';
 export { SNAPSHOT_SCRIPT, SNAPSHOT_STATEMENT } from './snapshot-script.js';
+export { AppStore, type AppInfo, type AppUpdatePatch } from './apps.js';
 export {
   Box,
   type BoxInfo,
+  type InputArgs,
   type BoxStatus,
   type BoxCreateOptions,
   type LastAction,
@@ -28,6 +36,8 @@ export {
   type CreateBoxOptions,
   type ActionResult,
   type BoxLogEntry,
+  type OpenAppTarget,
+  type AppCans,
 } from './manager.js';
 export {
   startDaemon,

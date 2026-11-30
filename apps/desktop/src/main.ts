@@ -2,14 +2,16 @@ import { app, BrowserWindow, Menu, ipcMain, nativeTheme } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type * as Core from '@samen/core';
-import type { Box, CredentialInput, CredentialRedacted, ProfileInfo, SamenEvent, Settings } from './renderer/shared';
+import type { App, Box, ChromeProfile, ChromeProfileList, CredentialInput, CredentialRedacted, InputArgs, AppPatch, ProfileInfo, SamenEvent, Settings } from './renderer/shared';
 
 // Capture mode for review: SAMEN_CAPTURE=<file.png> writes a screenshot after the page
-// has loaded and quits. SAMEN_CAPTURE_VIEW=settings|settings-bottom|focus|hover|empty opens a view first.
+// has loaded and quits. SAMEN_CAPTURE_VIEW=settings|settings-bottom|focus|hover|empty|install opens a view first.
 const captureFile = process.env.SAMEN_CAPTURE;
 const captureView = process.env.SAMEN_CAPTURE_VIEW;
 const captureTheme = process.env.SAMEN_CAPTURE_THEME;
 const captureDelay = Number(process.env.SAMEN_CAPTURE_DELAY ?? 1500);
+// SAMEN_MOCK=1 renders the in-memory demo data instead of the daemon (no daemon is touched).
+const mockMode = process.env.SAMEN_MOCK === '1';
 if (captureTheme === 'dark' || captureTheme === 'light') nativeTheme.themeSource = captureTheme;
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -24,6 +26,40 @@ let connecting: Promise<Client> | null = null;
 let status: { connected: boolean; port?: number } = { connected: false };
 const frameSubs = new Set<string>();
 let win: BrowserWindow | null = null;
+
+/**
+ * The apps part of the engine contract. @samen/core is the owner of these types; until it exports them
+ * the desktop declares the shape it relies on here, so the cast at the call site is the only assumption.
+ */
+interface CoreAppInfo {
+  id: string;
+  name: string;
+  shortName: string;
+  startUrl: string;
+  scope: string;
+  themeColor: string | null;
+  backgroundColor: string | null;
+  display: string;
+  hasIcon: boolean;
+  persist: boolean;
+  addedAt: string;
+  lastLaunchedAt: string | null;
+  runningCanId: string | null;
+  openCanIds: string[];
+}
+
+interface AppsClient {
+  listApps(): Promise<CoreAppInfo[]>;
+  installApp(url: string): Promise<CoreAppInfo>;
+  updateApp(id: string, patch: AppPatch): Promise<CoreAppInfo>;
+  removeApp(id: string): Promise<void>;
+  launchApp(id: string): Promise<Core.BoxInfo>;
+  getAppIcon(id: string): Promise<{ mime: string; data: string } | null>;
+}
+
+async function appsClient(): Promise<AppsClient & Client> {
+  return (await daemon()) as unknown as AppsClient & Client;
+}
 
 function sendToRenderer(e: SamenEvent): void {
   if (win && !win.isDestroyed()) win.webContents.send('samen:event', e);
@@ -48,6 +84,27 @@ function toBox(b: Core.BoxInfo): Box {
     createdAt: iso(b.createdAt),
     lastAction: b.lastAction ? { name: b.lastAction.name, ms: b.lastAction.ms, ok: b.lastAction.ok, at: iso(b.lastAction.at) } : null,
     tabs: b.tabs,
+    appId: (b as unknown as { appId?: string | null }).appId ?? null,
+    chromeProfile: b.chromeProfile,
+  };
+}
+
+function toApp(a: CoreAppInfo): App {
+  return {
+    id: a.id,
+    name: a.name,
+    shortName: a.shortName,
+    startUrl: a.startUrl,
+    scope: a.scope,
+    themeColor: a.themeColor,
+    backgroundColor: a.backgroundColor,
+    display: a.display,
+    hasIcon: a.hasIcon,
+    persist: a.persist,
+    addedAt: iso(a.addedAt),
+    lastLaunchedAt: a.lastLaunchedAt ? iso(a.lastLaunchedAt) : null,
+    runningCanId: a.runningCanId,
+    openCanIds: a.openCanIds,
   };
 }
 
@@ -64,6 +121,19 @@ function toCredential(c: Core.Redacted): CredentialRedacted {
 
 function toProfile(p: Core.ProfileInfo): ProfileInfo {
   return { name: p.name, sizeBytes: p.sizeBytes, updatedAt: iso(p.updatedAt), inUse: p.inUse };
+}
+
+function toChromeProfile(p: Core.ChromeProfileInfo): ChromeProfile {
+  return {
+    dir: p.dir,
+    name: p.name,
+    email: p.email,
+    imported: p.imported,
+    importedAt: p.importedAt ? iso(p.importedAt) : null,
+    sizeBytes: p.sizeBytes,
+    skipped: p.skipped,
+    inUse: p.inUse,
+  };
 }
 
 /** Daemon event -> renderer event. Frames are forwarded only for boxes the renderer subscribed. */
@@ -84,6 +154,9 @@ function forwardEvent(msg: any): void {
       break;
     case 'box:frame':
       if (frameSubs.has(msg.boxId)) sendToRenderer({ type: 'box:frame', boxId: msg.boxId, data: msg.data, ts: msg.ts });
+      break;
+    case 'apps:changed':
+      sendToRenderer({ type: 'apps:changed', apps: (msg.apps as CoreAppInfo[]).map(toApp) });
       break;
     default:
       // hello, settings:changed and server errors are not part of the renderer contract.
@@ -128,9 +201,20 @@ type Handler = (...args: any[]) => Promise<unknown>;
 
 const handlers: Record<string, Handler> = {
   listBoxes: async () => (await daemon()).listBoxes().then(bs => bs.map(toBox)),
-  createBox: async (o: { name?: string; profile?: string }) => toBox(await (await daemon()).createBox(o)),
+  createBox: async (o: { name?: string; profile?: string; chromeProfile?: string }) => toBox(await (await daemon()).createBox(o)),
   closeBox: async (id: string) => (await daemon()).closeBox(id),
   action: async (id: string, action: string, args?: Record<string, unknown>) => (await daemon()).action(id, action, args ?? {}),
+  listApps: async () => (await appsClient()).listApps().then(as => as.map(toApp)),
+  installApp: async (url: string) => toApp(await (await appsClient()).installApp(url)),
+  updateApp: async (id: string, p: AppPatch) => toApp(await (await appsClient()).updateApp(id, p)),
+  removeApp: async (id: string) => (await appsClient()).removeApp(id),
+  launchApp: async (id: string) => toBox(await (await appsClient()).launchApp(id)),
+  openAppInCan: async (canId: string, appId: string) => toBox(await (await daemon()).openApp(canId, { appId })),
+  exitAppMode: async (canId: string) => toBox(await (await daemon()).closeApp(canId)),
+  getAppIcon: async (id: string) => {
+    const icon = await (await appsClient()).getAppIcon(id);
+    return icon ? `data:${icon.mime};base64,${icon.data}` : null;
+  },
   getSettings: async () => (await daemon()).getSettings(),
   updateSettings: async (p: Partial<Settings>) => (await daemon()).updateSettings(p as Core.SettingsPatch),
   listCredentials: async () => (await (await daemon()).listCredentials()).map(toCredential),
@@ -140,6 +224,12 @@ const handlers: Record<string, Handler> = {
   deleteCredential: async (id: string) => (await daemon()).deleteCredential(id),
   listProfiles: async () => (await (await daemon()).listProfiles()).map(toProfile),
   deleteProfile: async (name: string) => (await daemon()).deleteProfile(name),
+  listChromeProfiles: async (): Promise<ChromeProfileList> => {
+    const l = await (await daemon()).listChromeProfiles();
+    return { available: l.available, profiles: l.profiles.map(toChromeProfile) };
+  },
+  importChromeProfile: async (dir: string) => toChromeProfile(await (await daemon()).importChromeProfile(dir)),
+  removeChromeProfile: async (dir: string) => (await daemon()).removeChromeProfile(dir),
   daemonInfo: async () => ({ connected: status.connected, port: status.port }),
   getLogs: async (id: string) =>
     (await (await daemon()).getLogs(id)).map(l => ({ boxId: l.boxId, action: l.action, ms: l.ms, ok: l.ok, error: l.error, at: iso(l.at) })),
@@ -152,7 +242,7 @@ const handlers: Record<string, Handler> = {
 // Native window-controls colours per page theme. Must match the --bg / --muted tokens in styles.css.
 const OVERLAY_HEIGHT = 48;
 const OVERLAY_COLORS = {
-  dark: { color: '#18191b', symbolColor: '#9c9ea3' },
+  dark: { color: '#060607', symbolColor: '#9c9ea3' },
   light: { color: '#eff0f1', symbolColor: '#5b5c5e' },
 } as const;
 
@@ -171,6 +261,11 @@ function registerIpc(): void {
       }
     });
   }
+  // Input is fire-and-forget: the page never waits for the daemon to take a mouse move or a keystroke.
+  ipcMain.on('samen:input', (_e, boxId: unknown, args: unknown) => {
+    if (typeof boxId !== 'string' || !args || typeof args !== 'object') return;
+    void daemon().then(c => c.action(boxId, 'input', args as Record<string, unknown>)).catch(() => {});
+  });
   ipcMain.on('samen:subscribeFrames', (_e, boxId: string) => {
     frameSubs.add(boxId);
     void daemon().then(c => c.subscribe(boxId)).catch(() => {});
@@ -191,8 +286,9 @@ function createWindow(): void {
     minWidth: 760,
     minHeight: 560,
     title: 'Samen',
+    icon: path.join(__dirname, '..', 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     // Dark base whatever the OS says; the renderer's Theme setting decides the page colours.
-    backgroundColor: '#18191b',
+    backgroundColor: '#060607',
     // No system title bar: the app header is the top of the window. Windows keeps its native
     // min/max/close buttons as an overlay; macOS keeps its traffic lights inset into the header.
     ...(process.platform === 'darwin'
@@ -221,7 +317,7 @@ function createWindow(): void {
   });
 
   win.once('ready-to-show', () => win?.show());
-  void win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  void win.loadFile(path.join(__dirname, 'renderer', 'index.html'), mockMode ? { query: { mock: '1' } } : undefined);
 
   if (captureFile) {
     const target = win;
@@ -255,7 +351,8 @@ Menu.setApplicationMenu(null);
 app.whenReady().then(() => {
   registerIpc();
   createWindow();
-  startDaemonWatch();
+  // The mock renders without a daemon: connecting here would start one.
+  if (!mockMode) startDaemonWatch();
 }).catch(err => {
   console.error(err);
   app.exit(1);

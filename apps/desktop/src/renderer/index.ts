@@ -1,6 +1,8 @@
-import { type Box, type DaemonInfo, type McpConfig, bindFrameApi, deliverFrame, forgetFrame, resolveApi } from './api';
+import { type App, type Box, type DaemonInfo, type McpConfig, bindFrameApi, deliverFrame, forgetFrame, resolveApi } from './api';
+import { AppsDock } from './views/apps';
 import { GridView } from './views/grid';
 import { FocusView, type LogEntry } from './views/focus';
+import { InstallSheet } from './views/install';
 import { SettingsSheet } from './views/settings';
 import { applyTheme } from './theme';
 import { h } from './dom';
@@ -22,6 +24,10 @@ async function boot(): Promise<void> {
   let route: string | null = null; // null: grid; otherwise the focused box id
   let daemon: DaemonInfo = { connected: false };
   let mcp: McpConfig = { command: 'node', args: [] };
+  let appList: App[] = [];
+  // Icons are fetched once per app and kept as data URLs. A missing icon shows the app's letter.
+  const appIcons = new Map<string, string>();
+  const iconsLoading = new Set<string>();
   try {
     mcp = await api.getMcpConfig();
   } catch {
@@ -52,6 +58,51 @@ async function boot(): Promise<void> {
     });
   };
 
+  /** Icon of an installed app, fetched on first use. Null until it arrives (then the view repaints). */
+  function appIcon(appId: string): string | null {
+    const hit = appIcons.get(appId);
+    if (hit) return hit;
+    const app = appList.find(a => a.id === appId);
+    if (app?.hasIcon && !iconsLoading.has(appId)) {
+      iconsLoading.add(appId);
+      api.getAppIcon(appId)
+        .then(url => {
+          if (url) appIcons.set(appId, url);
+        })
+        .catch(() => {
+          /* the letter stays */
+        })
+        .finally(() => {
+          iconsLoading.delete(appId);
+          schedule();
+        });
+    }
+    return null;
+  }
+
+  /** Names of the imported Chrome profiles by directory, for the focus toolbar label. */
+  const chromeNames = new Map<string, string>();
+  function chromeName(dir: string): string | null {
+    return chromeNames.get(dir) ?? null;
+  }
+  async function loadChromeNames(): Promise<void> {
+    try {
+      const list = await api.listChromeProfiles();
+      chromeNames.clear();
+      for (const p of list.profiles) chromeNames.set(p.dir, p.name);
+    } catch {
+      /* the toolbar shows the directory name */
+    }
+    schedule();
+  }
+
+  function setApps(list: App[]): void {
+    appList = [...list].sort((a, b) => a.addedAt - b.addedAt);
+    for (const id of [...appIcons.keys()]) {
+      if (!appList.some(a => a.id === id)) appIcons.delete(id);
+    }
+  }
+
   function paint(): void {
     grid.setOffline(!(daemon.connected || mock));
     const n = boxes.size;
@@ -59,6 +110,7 @@ async function boot(): Promise<void> {
     countEl.hidden = n === 0;
     newBtn.hidden = n === 0; // the empty state carries its own button: one per screen
     countEl.replaceChildren(h('b', null, String(n)), n === 1 ? ' can' : ' cans', busy ? ` · ${busy} working` : '');
+    dock.update(appList);
     if (route !== null) {
       const b = boxes.get(route);
       if (!b) {
@@ -111,20 +163,97 @@ async function boot(): Promise<void> {
     }
   }
 
+  /** Opens an app full screen: its running can if there is one, otherwise a new can for it. */
+  async function openApp(app: App): Promise<void> {
+    const running = app.runningCanId ? boxes.get(app.runningCanId) : undefined;
+    if (running) {
+      openBox(running.id);
+      return;
+    }
+    try {
+      const b = await api.launchApp(app.id);
+      boxes.set(b.id, b);
+      openBox(b.id);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `Could not open ${app.name}.`);
+    }
+  }
+
+  /** Runs an installed app in an open can, then shows that can full screen. */
+  async function openAppIn(app: App, canId: string): Promise<void> {
+    try {
+      const b = await api.openAppInCan(canId, app.id);
+      boxes.set(b.id, b);
+      openBox(b.id);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `Could not open ${app.name} in that can.`);
+    }
+  }
+
+  /** Returns a can from app mode to normal browsing. */
+  async function exitAppMode(canId: string): Promise<void> {
+    try {
+      const b = await api.exitAppMode(canId);
+      boxes.set(b.id, b);
+      schedule();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not exit the app.');
+    }
+  }
+
+  const dock = new AppsDock({
+    open: app => void openApp(app),
+    add: () => install.show(),
+    icon: app => appIcon(app.id),
+    running: app => !!app.runningCanId && boxes.has(app.runningCanId),
+    // Open cans that are not already this app and not a dedicated app can (those keep their own app's profile).
+    cansFor: app => [...boxes.values()]
+      .filter(b => b.appId !== app.id && !appList.some(a => a.runningCanId === b.id))
+      .sort((a, b) => a.createdAt - b.createdAt),
+    openIn: (app, canId) => void openAppIn(app, canId),
+    persist: (app, next) => {
+      api.updateApp(app.id, { persist: next })
+        .then(updated => {
+          setApps([...appList.filter(a => a.id !== updated.id), updated]);
+          schedule();
+        })
+        .catch(err => notify(err instanceof Error ? err.message : 'Could not change the app.'));
+    },
+    remove: app => {
+      api.removeApp(app.id)
+        .then(() => {
+          setApps(appList.filter(a => a.id !== app.id));
+          schedule();
+        })
+        .catch(err => notify(err instanceof Error ? err.message : `Could not remove ${app.name}.`));
+    },
+  });
+
   const grid = new GridView({
     open: openBox,
     close: id => void closeBox(id),
     create: () => void createBox(),
-  });
+    appIcon,
+  }, dock.el);
 
   const focus = new FocusView({
     back: showGrid,
     close: id => void closeBox(id),
+    input: (boxId, args) => api.input(boxId, args),
+    appIcon,
+    chromeName,
+    exitAppMode: id => void exitAppMode(id),
   });
 
   viewRoot.append(grid.el, focus.el);
 
-  const settings = new SettingsSheet(api, mcp, () => daemon, () => schedule());
+  const install = new InstallSheet(api, app => {
+    setApps([...appList.filter(a => a.id !== app.id), app]);
+    schedule();
+  });
+  install.mount(sheetRoot);
+
+  const settings = new SettingsSheet(api, mcp, () => daemon, () => void loadChromeNames());
   settings.mount(sheetRoot);
 
   byId('btn-settings').addEventListener('click', () => void settings.show());
@@ -150,6 +279,9 @@ async function boot(): Promise<void> {
       case 'box:frame':
         deliverFrame(e.boxId, e.data);
         return; // frames never repaint the chrome
+      case 'apps:changed':
+        setApps(e.apps);
+        break;
       case 'daemon:status':
         daemon = { connected: e.connected, port: e.port };
         break;
@@ -162,6 +294,12 @@ async function boot(): Promise<void> {
   } catch (err) {
     if (!mock && daemon.connected) notify(err instanceof Error ? err.message : 'Could not load cans.');
   }
+  void loadChromeNames();
+  try {
+    setApps(await api.listApps());
+  } catch {
+    /* no apps until the daemon answers; the row still offers Add an app */
+  }
   try {
     daemon = await api.daemonInfo();
   } catch {
@@ -171,6 +309,10 @@ async function boot(): Promise<void> {
 
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
+    if (install.isOpen) {
+      install.hide();
+      return;
+    }
     if (settings.isOpen) {
       settings.hide();
       return;
@@ -188,6 +330,16 @@ async function boot(): Promise<void> {
     open(view) {
       if (view === 'empty') {
         for (const id of [...boxes.keys()]) void api.closeBox(id);
+        return;
+      }
+      if (view === 'install') {
+        install.show();
+        return;
+      }
+      if (view === 'appmenu') {
+        if (route !== null) showGrid();
+        const first = appList[0];
+        if (first) dock.openMenu(first.id);
         return;
       }
       if (view === 'settings' || view === 'settings-bottom') {

@@ -14,12 +14,24 @@ export interface Settings {
   headless: boolean;
   maxBoxes: number;
   screencast: ScreencastSettings;
+  /**
+   * Name of an imported Chrome profile ('Default', 'Profile 1', ...) that new cans start from when they are created
+   * without an explicit `profile` or `chromeProfile`. Null: new cans start clean.
+   */
+  defaultChromeProfile: string | null;
+  /**
+   * Idle cans kept started in the background, so a plain can (temp profile, no app, no Chrome profile) is created
+   * without waiting for Chrome to launch. 0 turns the pool off. See BoxManager.warm.
+   */
+  warmPool: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   persistProfiles: false,
   headless: true,
   maxBoxes: 12,
+  defaultChromeProfile: null,
+  warmPool: 2,
   // Full viewport size, so the desktop's full-screen view is sharp; frames only flow on repaints.
   screencast: { quality: 60, maxWidth: 1280, maxHeight: 800, everyNthFrame: 2 },
 };
