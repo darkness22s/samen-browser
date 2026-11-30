@@ -24,6 +24,11 @@ on:
         type: choice
         options: [library, mcp, all]
         default: all
+      chrome_args:
+        description: 'Extra Chrome flags for Samen and the raw CDP floor (experiments), e.g. --no-sandbox'
+        type: string
+        default: ''
+        required: false
   push:
     branches: [main]
     paths:
@@ -63,6 +68,8 @@ jobs:
     if: needs.plan.outputs.tracks != 'mcp'
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      SAMEN_CHROME_ARGS: ${{ inputs.chrome_args }}
     strategy:
       fail-fast: false
       matrix:
@@ -153,6 +160,8 @@ jobs:
     if: needs.plan.outputs.tracks != 'library'
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      SAMEN_CHROME_ARGS: ${{ inputs.chrome_args }}
     strategy:
       fail-fast: false
       matrix:
@@ -241,7 +250,7 @@ jobs:
   report:
     needs: [plan, library, mcp]
     if: always() && needs.plan.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: windows-latest  # the rounds cached their results on Windows; caches do not cross OSes
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -298,11 +307,14 @@ jobs:
       - name: Job summary and printed report
         if: always()
         shell: bash
+        env:
+          IN_CHROME_ARGS: ${{ inputs.chrome_args }}
         run: |
           {
             echo "# Samen evals"
             echo ""
             echo "Rounds: ${{ needs.plan.outputs.rounds }}, runs: ${{ needs.plan.outputs.runs }}, tracks: ${{ needs.plan.outputs.tracks }}"
+            echo "Extra Chrome flags (Samen and floor): ${IN_CHROME_ARGS:-none}"
             echo ""
             if [ -f evals/results/competitors.md ]; then cat evals/results/competitors.md; else echo "No competitors report was written."; fi
             echo ""

@@ -17,3 +17,4 @@ evals/node_modules/
 evals/.venv/
 evals/results/*.json
 evals/results/ci/
+evals/results/cache*/

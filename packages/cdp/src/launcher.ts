@@ -55,6 +55,11 @@ function exitsWithin(exited: Promise<void>, ms: number): Promise<boolean> {
   });
 }
 
+/** Extra Chrome flags from SAMEN_CHROME_ARGS (whitespace-separated). A development/benchmark knob, not a user setting. */
+function envChromeArgs(): string[] {
+  return (process.env.SAMEN_CHROME_ARGS ?? '').split(/\s+/).filter((a) => a !== '');
+}
+
 /**
  * Launch Chrome with `--remote-debugging-pipe` and resolve once it answers Browser.getVersion.
  * Rejects with the tail of Chrome's stderr if it exits before becoming ready.
@@ -112,6 +117,8 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromePro
     // No first window: Chrome does not build a first tab (and its renderer) that Samen would only leave unused.
     ...(startupWindow ? [] : ['--no-startup-window']),
     ...extraArgs,
+    // Development/benchmark knob, not a user setting: SAMEN_CHROME_ARGS adds flags for experiments (e.g. --no-sandbox).
+    ...envChromeArgs(),
     ...(startupWindow ? ['about:blank'] : []),
   ];
 

@@ -80,6 +80,7 @@ const meta = {
   rounds: ROUNDS,
   runs: RUNS,
   quick: QUICK,
+  chromeArgs: process.env.SAMEN_CHROME_ARGS?.trim() || null,
   actionTimeoutMs: ACTION_TIMEOUT_MS,
   machine: await machineInfo(),
   chrome: { path: CHROME, version: await chromeVersion() },

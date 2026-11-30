@@ -255,6 +255,7 @@ export function buildMarkdown(store, meta) {
   L.push(`- Samen: ${meta.samen.label}, git ${meta.samen.git}. No daemon, no MCP, no IPC: the timings are the library's action cost. \`SAMEN_HOME\` is a fresh temp dir. The daemon on port 47821 and the user's Samen data are never touched.`);
   L.push(`- Playwright: playwright-core ${meta.playwright.version}, \`chromium.launch({ executablePath })\`. Browsers are not downloaded.`);
   L.push(`- Puppeteer: puppeteer-core ${meta.puppeteer?.version ?? 'unknown'}, \`puppeteer.launch({ executablePath, headless: true })\`, fresh temp profile per browser.`);
+  if (meta.chromeArgs) L.push(`- Extra Chrome flags for Samen and the floor: \`${meta.chromeArgs}\`. Playwright and Puppeteer are not given these flags.`);
   L.push('- Raw CDP floor: `launchChrome` from `packages/cdp` and direct protocol calls, one connection per browser. Same steps and assertions as the other rows, without any library above CDP.');
   L.push('- Local fixtures: a Node `http` server on 127.0.0.1 with an ephemeral port, in the same process as the harness, serving `evals/fixtures` and `test/fixtures`. All systems see identical responses.');
   L.push(`- Runs per workload: ${meta.runCounts}. Each persistent workload uses one browser per round, with one untimed warm-up iteration. Fresh-per-iteration workloads start a new browser for each iteration (launch is untimed, except in cold start). Systems alternate order between rounds.`);
