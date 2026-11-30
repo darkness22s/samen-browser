@@ -234,6 +234,9 @@ export function floorDriver({ cdp, chromePath }) {
         goto: (url, waitUntil = 'load') => {
           const event = waitUntil === 'domcontentloaded' ? 'Page.domContentEventFired' : 'Page.loadEventFired';
           const loaded = c.waitForEvent(event, () => true, sessionId, 15_000);
+          // Handled at once: if the wait times out before navigate settles, it must not be an unhandled rejection
+          // (that killed the whole process in CI). The rejection still reaches the caller through the chain below.
+          loaded.catch(() => {});
           return s('Page.navigate', { url }).then(() => loaded);
         },
         evaluate,

@@ -26,7 +26,7 @@ const rec = (r) => ({ ms: r.ms, chars: r.chars, tokensApprox: r.tokensApprox, im
 export function findRef(kind, text, role, name) {
   const pat = {
     samen: `\\[(\\d+)\\] ${role} "${esc(name)}"`,
-    playwright: `${role} "${esc(name)}"[^\\n]*\\[ref=(e\\d+)\\]`,
+    playwright: `${role} "${esc(name)}"[^\\n]*\\[ref=((?:f\\d+)?e\\d+)\\]`,
     devtools: `uid=(\\S+) ${role} "${esc(name)}"`,
     agentbrowser: `${role} "${esc(name)}"[^\\n]*\\[ref=(e\\d+)\\]`,
   }[kind];
@@ -142,7 +142,7 @@ export const devtoolsMcp = {
       type: (role, name, text, snapText) =>
         c.call('fill', { pageId, uid: findRef('devtools', snapText, role, name), value: text }).then(rec),
       shot: () => c.call('take_screenshot', { pageId, format: 'jpeg', quality: 70 }).then(rec),
-      wait: (text) => c.call('wait_for', { pageId, text, timeout: 10000 }).then(rec),
+      wait: (text) => c.call('wait_for', { pageId, text: [text], timeout: 10000 }).then(rec),
       eval: (expr) => c.call('evaluate_script', { pageId, function: `() => (${expr})` }).then((r) => r.text),
       close: () => c.close(),
     };
