@@ -12,6 +12,11 @@ export interface LaunchChromeOptions {
   executablePath?: string;
   /** Keep Chrome extensions enabled (a can that starts from a real profile). Default false: --disable-extensions. */
   extensions?: boolean;
+  /**
+   * Whether Chrome opens its own first window with about:blank. Default true. false adds --no-startup-window: no
+   * first tab is built, so the caller creates its own page target (what Playwright does). Headless cans use false.
+   */
+  startupWindow?: boolean;
 }
 
 export interface ChromeProcess {
@@ -63,6 +68,7 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromePro
     extraArgs = [],
     executablePath,
     extensions = false,
+    startupWindow = true,
   } = opts;
 
   const exe = executablePath ?? findChrome();
@@ -73,6 +79,19 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromePro
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-background-networking',
+    // Background services that Chrome starts at launch and Samen never uses (the same set Playwright and Puppeteer
+    // turn off). Each one costs startup work or a renderer, and none of them is visible to a page.
+    '--disable-component-update',
+    '--disable-default-apps',
+    '--disable-breakpad',
+    '--disable-domain-reliability',
+    '--disable-client-side-phishing-detection',
+    '--disable-search-engine-choice-screen',
+    '--metrics-recording-only',
+    '--no-service-autorun',
+    '--disable-hang-monitor',
+    '--disable-prompt-on-repost',
+    '--disable-ipc-flooding-protection',
     '--disable-sync',
     ...(extensions ? [] : ['--disable-extensions']),
     '--disable-features=Translate,MediaRouter,OptimizationHints',
@@ -90,8 +109,10 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromePro
     '--mute-audio',
     '--password-store=basic',
     ...(headless ? ['--headless=new'] : []),
+    // No first window: Chrome does not build a first tab (and its renderer) that Samen would only leave unused.
+    ...(startupWindow ? [] : ['--no-startup-window']),
     ...extraArgs,
-    'about:blank',
+    ...(startupWindow ? ['about:blank'] : []),
   ];
 
   const child = spawn(exe, args, {

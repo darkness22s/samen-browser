@@ -658,12 +658,16 @@ export class Box extends EventEmitter {
   // ---------------------------------------------------------------- lifecycle
 
   async #start(): Promise<void> {
+    const headless = this.#settings.headless;
     const chrome = await launchChrome({
       userDataDir: this.#userDataDir,
-      headless: this.#settings.headless,
+      headless,
       width: VIEWPORT.width,
       height: VIEWPORT.height,
       extensions: this.chromeProfile !== null,
+      // A headless can makes its own tab (below), so Chrome does not build a first window and tab it would leave unused.
+      // A headed can keeps Chrome's first window, and its tab is the can's tab.
+      startupWindow: !headless,
     });
     this.#chrome = chrome;
     const conn = chrome.connection;
@@ -675,28 +679,33 @@ export class Box extends EventEmitter {
       });
     });
     try {
-      // Headless only: Chrome's own first tab is still finishing its startup when it is handed over, and a first
-      // navigation in it costs about twice what it costs in a tab created now (measured 65 ms against 31 ms). So a
-      // headless can gets a new tab, made here before the can is returned. The first tab stays open and unattached:
-      // closing it right after the new tab was made made clicks hang in five-can parallel runs (reproduced, and gone
-      // without the close). Headed cans keep the first tab, so no extra window tab appears.
-      const first = await getFirstPageTarget(conn);
-      let fresh: TargetInfo = first;
-      if (this.#settings.headless) {
-        this.#known.add(first.targetId);
-        const created = await conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
+      // Headless: Chrome starts with no window (see launchChrome), so the can's tab is created here. The target list
+      // and the create go out together; the list only marks tabs that already exist as known, so no event is
+      // taken for them. A headed can keeps Chrome's first window, and that tab is the can's tab.
+      let fresh: TargetInfo;
+      if (headless) {
+        const [list, created] = await Promise.all([
+          conn.send<{ targetInfos: TargetInfo[] }>('Target.getTargets'),
+          conn.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' }),
+        ]);
+        for (const t of list.targetInfos) if (t.type === 'page') this.#known.add(t.targetId);
         fresh = { targetId: created.targetId, type: 'page', title: '', url: 'about:blank' };
+      } else {
+        fresh = await getFirstPageTarget(conn);
       }
       this.#known.add(fresh.targetId);
-      const tab = await this.#attachTab(fresh, false);
+      // Attaching and the cookie seed do not depend on each other, so they go out together. Seeding is best effort:
+      // a clone without the cookies still has the profile's other data.
+      const [tab] = await Promise.all([
+        this.#attachTab(fresh, false),
+        this.#seedCookies
+          ? conn.send('Storage.setCookies', { cookies: this.#seedCookies }).catch((e: unknown) => {
+              this.emit('diag', `seed cookies failed: ${e instanceof Error ? e.message : String(e)}`);
+            })
+          : undefined,
+      ]);
       this.#tabs.push(tab);
       this.#active = tab;
-      if (this.#seedCookies) {
-        // Seeding is best effort: a clone without the cookies still has the profile's other data.
-        await conn.send('Storage.setCookies', { cookies: this.#seedCookies }).catch((e: unknown) => {
-          this.emit('diag', `seed cookies failed: ${e instanceof Error ? e.message : String(e)}`);
-        });
-      }
       conn.on('Target.targetCreated', (p: any) => this.#onTargetCreated(p.targetInfo as TargetInfo));
       conn.on('Target.targetDestroyed', (p: any) => this.#onTargetDestroyed(p.targetId as string));
       conn.on('Target.targetInfoChanged', (p: any) => this.#onTargetInfo(p.targetInfo as TargetInfo));

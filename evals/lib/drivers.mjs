@@ -213,7 +213,13 @@ export function floorDriver({ cdp, chromePath }) {
     id: 'floor',
     label: 'Raw CDP floor',
     async launch() {
-      const ch = await cdp.launchChrome({ userDataDir: mkdtempSync(join(tmpdir(), 'samen-floor-')), headless: true, executablePath: chromePath });
+      // Same launch as a headless Samen can: no startup window, the page is created below.
+      const ch = await cdp.launchChrome({
+        userDataDir: mkdtempSync(join(tmpdir(), 'samen-floor-')),
+        headless: true,
+        startupWindow: false,
+        executablePath: chromePath,
+      });
       const c = ch.connection;
       const { targetId } = await c.send('Target.createTarget', { url: 'about:blank' });
       const { sessionId } = await c.send('Target.attachToTarget', { targetId, flatten: true });

@@ -314,36 +314,21 @@ export async function runColdStart({ driver, fx, quick, round, scale = 1 }) {
   return out;
 }
 
-/** Samples total working set of the Chrome trees a driver owns, while a function runs. */
-export function startRssSampler(driver, intervalMs = 400) {
-  const state = { peak: 0, samples: 0, stop: false };
-  const sampleOnce = async () => {
-    const table = await chromeTable();
-    const roots = driver.ownedRoots(table);
-    if (!roots.length) return;
-    const { bytes } = treeWorkingSet(roots, table);
-    state.peak = Math.max(state.peak, bytes);
-    state.samples++;
-  };
-  const loop = (async () => {
-    while (!state.stop) {
-      await sampleOnce().catch(() => {});
-      await sleep(intervalMs);
-    }
-  })();
-  return {
-    sampleOnce,
-    async stop() {
-      state.stop = true;
-      await loop;
-      return state;
-    },
-  };
+/**
+ * Working set of the Chrome trees a driver owns, read once. Run after the clock stops: the PowerShell query that
+ * reads it takes CPU from the browsers, so sampling during the timed window would cost every driver differently.
+ */
+async function sampleRssOnce(driver) {
+  const table = await chromeTable();
+  const roots = driver.ownedRoots(table);
+  if (!roots.length) return 0;
+  return treeWorkingSet(roots, table).bytes;
 }
 
 /**
  * Parallel: five browsers launched at once, each does navigate + snapshot + click. Wall time covers launch
- * through the last click. Peak RSS is the sum of the working sets of the Chrome trees this run started.
+ * through the last click. RSS is the sum of the working sets of the Chrome trees this run started, read once
+ * after the last click (all five cans still open) and before they close.
  */
 export async function runParallel({ driver, fx, quick, round, scale = 1 }) {
   const N = 5;
@@ -353,7 +338,6 @@ export async function runParallel({ driver, fx, quick, round, scale = 1 }) {
     // Untimed: Samen takes one manager for all five cans (one daemon, five agents); its pool, if any, is full before the
     // clock starts. Drivers without prepare()/open() launch five independent browsers, as before.
     const handle = driver.prepare ? await withTimeout(driver.prepare(), ACTION_TIMEOUT_MS, "prepare") : null;
-    const sampler = startRssSampler(driver);
     const t0 = performance.now();
     const launched = await Promise.allSettled(
       Array.from({ length: N }, () => (driver.open ? driver.open(handle) : driver.launch())),
@@ -367,8 +351,8 @@ export async function runParallel({ driver, fx, quick, round, scale = 1 }) {
       }),
     );
     const wall = performance.now() - t0;
-    await sampler.sampleOnce().catch(() => {});
-    const { peak, samples } = await sampler.stop();
+    const peak = await sampleRssOnce(driver).catch(() => 0);
+    const samples = 1;
     const failures = [...launched, ...work].filter((r) => r.status === 'rejected').map((r) => r.reason?.message);
     let verified = 0;
     for (const s of sessions) {
