@@ -11,3 +11,9 @@ out
 
 # taste skill build state (local design checks)
 .taste-skill/
+
+# evals: dependencies and raw run data (CI keeps the raw data as an artifact)
+evals/node_modules/
+evals/.venv/
+evals/results/*.json
+evals/results/ci/

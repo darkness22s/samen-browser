@@ -1,0 +1,18 @@
+{
+  "name": "samen-evals",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Head-to-head benchmark: Samen (raw CDP) vs Playwright, same Chrome binary, local fixtures.",
+  "scripts": {
+    "evals": "node run.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@playwright/mcp": "^0.0.86",
+    "agent-browser": "^0.45.0",
+    "chrome-devtools-mcp": "^1.14.0",
+    "playwright-core": "1.65.1",
+    "puppeteer-core": "^25.19.0"
+  }
+}

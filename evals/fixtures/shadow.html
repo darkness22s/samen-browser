@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Shadow DOM fixture</title></head>
+<body>
+<h1>Shadow DOM fixture</h1>
+<x-widget id="host"></x-widget>
+<div id="out"></div>
+<script>
+  // The button lives inside an open shadow root. Clicking it writes into the light-DOM #out.
+  class XWidget extends HTMLElement {
+    connectedCallback() {
+      var root = this.attachShadow({ mode: 'open' });
+      root.innerHTML = '<button id="shadow-btn" type="button">Shadow Go</button>';
+      root.querySelector('#shadow-btn').addEventListener('click', function () {
+        document.getElementById('out').textContent = 'shadow-clicked';
+      });
+    }
+  }
+  customElements.define('x-widget', XWidget);
+</script>
+</body>
+</html>
